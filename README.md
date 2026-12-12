@@ -56,7 +56,7 @@ python examples/worst_case_scenario.py  # joint stress against one factor at a t
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2239 tests, run on Python 3.10 through 3.13.
+Behind them: 2239 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -2252,7 +2252,7 @@ mypy --strict
 ruff check .
 ```
 
-Continuous integration runs the suite on Python 3.10 through 3.13, type-checks,
+Continuous integration runs the suite on Python 3.10 through 3.14, type-checks,
 lints, runs the worked examples and the command line over the bundled data, and
 installs the wheel *and* the sdist into separate clean environments to confirm each
 can produce an estimate that satisfies an identity — a distribution that imports
