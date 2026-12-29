@@ -914,6 +914,7 @@ def command_volatility(arguments: argparse.Namespace, stream: TextIO) -> dict[st
         variance_targeting=arguments.variance_targeting,
         strict=False,
         innovation=innovation,
+        leverage=bool(arguments.leverage),
     )
     conditional = fitted.risk(confidence=arguments.confidence, last_return=values[-1])
     kurtosis = fitted.implied_excess_kurtosis
@@ -924,6 +925,10 @@ def command_volatility(arguments: argparse.Namespace, stream: TextIO) -> dict[st
         "omega": fitted.omega,
         "alpha": fitted.alpha,
         "beta": fitted.beta,
+        # Zero rather than absent without --leverage, so a reader comparing two
+        # runs sees the term both times. "leverage" says whether it was fitted.
+        "gamma": fitted.gamma,
+        "leverage": fitted.leveraged,
         "persistence": fitted.persistence,
         "halfLife": fitted.half_life,
         "longRunVolatility": fitted.long_run_volatility,
@@ -1002,6 +1007,7 @@ def command_volatility(arguments: argparse.Namespace, stream: TextIO) -> dict[st
         ["observations", str(fitted.observations)],
         ["omega", f"{fitted.omega:.6g}"],
         ["alpha", f"{fitted.alpha:.4f}"],
+        *([["gamma (losses)", f"{fitted.gamma:.4f}"]] if fitted.leveraged else []),
         ["beta", f"{fitted.beta:.4f}"],
         ["persistence", f"{fitted.persistence:.4f}"],
         ["half-life (periods)", f"{fitted.half_life:.1f}"],
@@ -2912,6 +2918,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="fix the long-run variance to the sample variance and estimate only "
         "the two dynamic parameters, which is more robust on a short sample",
+    )
+    moving.add_argument(
+        "--leverage",
+        action="store_true",
+        help="add a leverage term, so that a loss raises the next variance by "
+        "more than a gain of the same size. Off by default.",
     )
 
     extreme = subparsers.add_parser(

@@ -8,8 +8,11 @@ term off, nothing about the old model may move.
 
 from __future__ import annotations
 
+import io
+import json
 import math
 import random
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +25,7 @@ from shortfall import (
     horizon_risk,
     leverage_test,
 )
+from shortfall.cli import main
 
 #: The process every asymmetric series below is drawn from. A gain is weighted
 #: 0.02 and a loss 0.14, seven times as much, which is the order of what daily
@@ -260,3 +264,30 @@ def test_leverage_test_reads_a_mean_it_is_given() -> None:
     assert verdict.asymmetric_log_likelihood == fit_garch(
         returns, mean=0.0, leverage=True
     ).log_likelihood
+
+
+# --- the command ------------------------------------------------------------ #
+
+
+def test_the_command_fits_the_term_when_asked(tmp_path: Path) -> None:
+    path = tmp_path / "returns.csv"
+    rows = ["date,index"] + [f"d{i},{value!r}" for i, value in enumerate(simulate(8, 1500))]
+    path.write_text("\n".join(rows) + "\n")
+
+    def run(*extra: str) -> dict[str, object]:
+        stream = io.StringIO()
+        code = main(["--json", "volatility", str(path), "--innovation", "normal", *extra], stream)
+        assert code == 0
+        payload = json.loads(stream.getvalue())
+        assert isinstance(payload, dict)
+        return payload
+
+    plain = run()
+    leveraged = run("--leverage")
+    assert plain["leverage"] is False and plain["gamma"] == 0.0
+    assert leveraged["leverage"] is True
+    assert isinstance(leveraged["gamma"], float) and leveraged["gamma"] > 0.05
+
+    text = io.StringIO()
+    assert main(["volatility", str(path), "--innovation", "normal", "--leverage"], text) == 0
+    assert "gamma (losses)" in text.getvalue()
