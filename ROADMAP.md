@@ -1818,3 +1818,40 @@ The size check first ran over thirty symmetric series and counted five
 rejections. Over two hundred the count was twelve, 6%. The first thirty seeds
 simply hold five of the twelve, so the check now runs over a hundred, where
 nine reject, and allows ten.
+
+## Phase 39 — A factor-model shrinkage target
+
+Retires the last line of phase 35's list, which phase 37 had narrowed to "no
+factor-model target".
+
+- [x] `ShrinkageTarget.SINGLE_FACTOR` and `single_factor_target`: the sample's
+      variances, and every covariance the one a one-factor model implies,
+      following Ledoit and Wolf (2003, Journal of Empirical Finance)
+- [x] `ledoit_wolf(panel, target="single_factor", market=...)`, with the
+      market a `ReturnSeries` on the panel's index and in its convention, or
+      left out for the paper's equal-weighted average of the panel
+- [x] `rho` from the delta method on `s_i0 s_j0 / s_00`, the two terms in the
+      assets' covariances with the factor equal by symmetry
+- [x] The intensity and the target checked against a transcription of the
+      paper's matrix formulas, written with matrix products where the library
+      loops over pairs, to a relative `1e-11`, for the equal-weighted market
+      and a supplied one
+- [x] A market handed to another target, of another length, in another
+      convention, or that does not move, each refused
+- [x] When it beats constant correlation measured over twenty seeds and quoted
+      as bands, with the front page's two ratios pinned to the sentence that
+      states them
+- [x] `--shrink-target single_factor`, on the equal-weighted market
+- [x] The known-gaps line and its predicate retired
+
+### Where it loses
+
+The natural expectation was that a factor target would win on factor data.
+It wins only where the factor does something constant correlation cannot:
+with unequal betas its loss against the truth was 0.84 times constant
+correlation's, lower on fourteen seeds of twenty. With equal betas every pair
+has the same correlation, constant correlation is exact with one parameter,
+and the factor spends ten on betas; its loss was 1.94 times, lower on one
+seed. Handing in the true factor instead of the equal-weighted average, whose
+betas carry the assets' own noise, brought that to 1.67 and no further.
+

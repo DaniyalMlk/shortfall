@@ -34,14 +34,10 @@ from shortfall import (
     BadMixture,
     Family,
     Panel,
-    ShrinkageTarget,
-    constant_correlation_target,
     fit_copula,
     fit_mixture,
     horizon_mixture,
-    ledoit_wolf,
     occupation_law,
-    scaled_identity_target,
     stationary,
     tail_dependence_coefficient,
 )
@@ -100,31 +96,6 @@ def the_regime_chain_has_two_states() -> None:
     assert parameters(horizon_mixture) == ("calm", "stressed", "persistence", "start", "periods")
 
 
-def shrinkage_has_no_factor_target() -> None:
-    """Two targets, both built from the sample alone, and no series to build a third.
-
-    A single-factor target needs the factor: a market return beside the panel.
-    So the line holds while ``ledoit_wolf`` takes nothing but the panel and a
-    choice between exactly these two, and a factor spelling is refused by value.
-    """
-    assert parameters(ledoit_wolf) == ("panel", "target")
-    assert {member.name for member in ShrinkageTarget} == {
-        "CONSTANT_CORRELATION",
-        "SCALED_IDENTITY",
-    }
-    panel = correlated_panel(5)
-    for spelling in ("single_factor", "factor", "market"):
-        with pytest.raises(ValueError, match="not a valid ShrinkageTarget"):
-            ledoit_wolf(panel, target=spelling)
-    # Both that exist run on the same panel, so the refusal is about the target.
-    shrunk = ledoit_wolf(panel)
-    direct = constant_correlation_target(shrunk.sample)
-    for built, expected in zip(shrunk.target, direct, strict=True):
-        assert built == pytest.approx(expected, rel=1e-13, abs=0.0)
-    identity = ledoit_wolf(panel, target=ShrinkageTarget.SCALED_IDENTITY)
-    assert identity.target == scaled_identity_target(identity.sample)
-
-
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     (
         "The copulas are elliptical, so both tails are the same.",
@@ -133,10 +104,6 @@ GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     (
         "The regime chain has two states.",
         the_regime_chain_has_two_states,
-    ),
-    (
-        "Covariance shrinkage has no factor-model target.",
-        shrinkage_has_no_factor_target,
     ),
 )
 
