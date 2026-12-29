@@ -112,6 +112,7 @@ from .covariance import (
     portfolio_variance,
     sample_covariance,
     scaled_identity_target,
+    single_factor_target,
 )
 from .distributions import (
     OutOfDomain,
@@ -785,6 +786,7 @@ __all__ = [
     "shortfall_contributions",
     "simulate_copula",
     "simulate_expected_shortfall_null",
+    "single_factor_target",
     "solve_upper",
     "sortino",
     "spearman_matrix",

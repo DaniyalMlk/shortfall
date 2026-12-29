@@ -18,7 +18,7 @@ large reduction in variance. Ledoit and Wolf's contribution is that the optimal
 amount to pull can be estimated from the data rather than tuned, which turns a
 judgement call into an estimate with a standard error.
 
-Two targets are offered. The default is constant correlation: every pairwise
+Three targets are offered. The default is constant correlation: every pairwise
 correlation replaced by the average of them all, variances left alone. It is the
 one from *Honey, I Shrunk the Sample Covariance Matrix* (Ledoit and Wolf, 2003),
 and it suits equities, where the dominant structure really is that everything is
@@ -35,6 +35,15 @@ about a seventh of constant correlation's error when the assets are
 uncorrelated and equally volatile, and more than twice it either when they are
 uncorrelated with differing volatilities or when they share a common factor.
 ``tests/test_shrinkage_targets.py`` holds those three cases.
+
+The third is the single-factor target of *Improved Estimation of the
+Covariance Matrix of Stock Returns with an Application to Portfolio Selection*
+(Ledoit and Wolf, 2003): every covariance replaced by what a one-factor model
+on a market series implies, ``beta_i beta_j var(m)``, variances left alone. It
+is the one to use when the assets do share a factor and load on it unequally,
+which is the case constant correlation fits worst, since it forces every pair
+to the same correlation whatever their exposures. The market is a series the
+caller supplies, or, as in the paper, the equal-weighted average of the panel.
 
 The intensity is reported rather than hidden. A shrinkage of 0.05 says the
 sample was informative; one of 0.9 says the answer is mostly the target and the
@@ -55,7 +64,7 @@ from .linalg import (
     eigenvalues,
     is_positive_semidefinite,
 )
-from .series import Panel, TooShort
+from .series import Misaligned, Panel, ReturnSeries, TooShort
 
 
 @dataclass(frozen=True)
@@ -203,6 +212,36 @@ def scaled_identity_target(covariance: Matrix) -> Matrix:
     return [[level if i == j else 0.0 for j in range(size)] for i in range(size)]
 
 
+def single_factor_target(covariance: Matrix, market: Vector, market_variance: float) -> Matrix:
+    """The covariance a one-factor model implies, with the sample's own variances.
+
+    ``market`` holds each asset's covariance with the factor and
+    ``market_variance`` the factor's variance, so an off-diagonal entry is
+    ``market[i] market[j] / market_variance``: the product of the two betas
+    times the factor's variance. The diagonal keeps ``covariance``'s, because
+    each asset's own variance includes the idiosyncratic part the factor
+    leaves out, and a target that dropped it would pull every variance down.
+
+    Raises:
+        ValueError: if the factor has no variance, which leaves no beta to
+            compute.
+    """
+    if not market_variance > 0.0:
+        raise ValueError(
+            f"the market series has variance {market_variance!r}; a factor that does not "
+            "move cannot carry a covariance"
+        )
+    size = len(covariance)
+    out = [[0.0] * size for _ in range(size)]
+    for i in range(size):
+        out[i][i] = covariance[i][i]
+        for j in range(i + 1, size):
+            value = market[i] * market[j] / market_variance
+            out[i][j] = value
+            out[j][i] = value
+    return out
+
+
 class ShrinkageTarget(str, Enum):
     """What :func:`ledoit_wolf` pulls the sample covariance towards."""
 
@@ -210,6 +249,8 @@ class ShrinkageTarget(str, Enum):
     CONSTANT_CORRELATION = "constant_correlation"
     #: The average variance on the diagonal and zero elsewhere.
     SCALED_IDENTITY = "scaled_identity"
+    #: Sample variances, and every covariance the one a market factor implies.
+    SINGLE_FACTOR = "single_factor"
 
 
 def blend(sample: Matrix, target: Matrix, intensity: float) -> Matrix:
@@ -254,12 +295,19 @@ class Shrunk:
 
 
 def ledoit_wolf(
-    panel: Panel, *, target: ShrinkageTarget | str = ShrinkageTarget.CONSTANT_CORRELATION
+    panel: Panel,
+    *,
+    target: ShrinkageTarget | str = ShrinkageTarget.CONSTANT_CORRELATION,
+    market: ReturnSeries | None = None,
 ) -> Shrunk:
     """Shrink the sample covariance towards a structured target.
 
     ``target`` chooses it: constant correlation by default, following Ledoit and
-    Wolf (2003), or the scaled identity of Ledoit and Wolf (2004). The
+    Wolf (2003), the scaled identity of Ledoit and Wolf (2004), or the single
+    factor of Ledoit and Wolf's other 2003 paper. ``market`` is the factor for
+    the last, on the panel's index and in its return convention; left out, it
+    is the equal-weighted average of the panel's assets, which is the paper's
+    choice. It is refused for the other two targets, which do not read it. The
     derivation below is the 2003 one; the identity is the special case noted
     under ``rho``. The optimal intensity minimises the expected
     squared Frobenius distance to the true covariance, and decomposes into three
@@ -288,6 +336,10 @@ def ledoit_wolf(
     get an intensity that is wrong by a factor of ``T/(T-1)``.
     """
     kind = ShrinkageTarget(target)
+    if market is not None and kind is not ShrinkageTarget.SINGLE_FACTOR:
+        raise ValueError(
+            f"a market series is read by the single_factor target only, not by {kind.value}"
+        )
     panel.require(2, "Ledoit-Wolf shrinkage")
     count = panel.observations
     size = panel.assets
@@ -296,6 +348,8 @@ def ledoit_wolf(
     unbiased = sample_covariance(panel, ddof=1)
     if kind is ShrinkageTarget.SCALED_IDENTITY:
         return _towards_identity(panel, sample_ml, unbiased)
+    if kind is ShrinkageTarget.SINGLE_FACTOR:
+        return _towards_factor(panel, sample_ml, unbiased, market)
     target_ml = constant_correlation_target(sample_ml)
     mean_correlation = average_correlation(sample_ml)
     centred = panel.demeaned()
@@ -415,6 +469,101 @@ def _towards_identity(panel: Panel, sample_ml: Matrix, unbiased: Matrix) -> Shru
     )
 
 
+def _market_row(panel: Panel, market: ReturnSeries | None) -> list[float]:
+    """The factor, demeaned, on the panel's index."""
+    if market is None:
+        centred = panel.demeaned()
+        size = panel.assets
+        return [
+            sum(centred[i][t] for i in range(size)) / size for t in range(panel.observations)
+        ]
+    if len(market) != panel.observations:
+        raise Misaligned(
+            f"the market series {market.name!r} has {len(market)} observations and the "
+            f"panel {panel.observations}"
+        )
+    if market.convention is not panel.convention:
+        raise Misaligned(
+            f"the market series {market.name!r} holds {market.convention.value} returns and "
+            f"the panel {panel.convention.value} returns"
+        )
+    mean = math.fsum(market.values) / len(market)
+    return [value - mean for value in market.values]
+
+
+def _towards_factor(
+    panel: Panel, sample_ml: Matrix, unbiased: Matrix, market: ReturnSeries | None
+) -> Shrunk:
+    """Ledoit and Wolf (2003, JEF): the single-factor target.
+
+    ``pi`` and ``gamma`` are as under the other targets. ``rho`` has the same
+    diagonal part, because the target keeps the sample's variances, and an
+    off-diagonal part from the delta method on ``f_ij = s_i0 s_j0 / s_00``:
+    the target's entry moves with the two assets' covariances with the factor
+    and against the factor's variance, so its covariance with ``s_ij`` is
+
+        (s_j0 / s_00) acov(s_ij, s_i0) + (s_i0 / s_00) acov(s_ij, s_j0)
+            - (s_i0 s_j0 / s_00^2) acov(s_ij, s_00)
+
+    summed over ``i != j``. The first two sums are equal by symmetry, which is
+    where the paper's ``2 r_1 - r_3`` comes from.
+    """
+    count = panel.observations
+    size = panel.assets
+    centred = panel.demeaned()
+    factor = _market_row(panel, market)
+    variance = math.fsum(value * value for value in factor) / count
+    with_market = [
+        math.fsum(centred[i][t] * factor[t] for t in range(count)) / count for i in range(size)
+    ]
+    target_ml = single_factor_target(sample_ml, with_market, variance)
+
+    pi_matrix = _summed_entry_variance(panel, sample_ml)
+    pi = sum(pi_matrix[i][j] for i in range(size) for j in range(size))
+
+    rho = sum(pi_matrix[i][i] for i in range(size))
+    for i in range(size):
+        for j in range(size):
+            if i == j:
+                continue
+            products = [centred[i][t] * centred[j][t] - sample_ml[i][j] for t in range(count)]
+            with_i = (
+                math.fsum(
+                    products[t] * (centred[i][t] * factor[t] - with_market[i])
+                    for t in range(count)
+                )
+                / count
+            )
+            with_variance = (
+                math.fsum(products[t] * (factor[t] * factor[t] - variance) for t in range(count))
+                / count
+            )
+            # The second term at (i, j) is the first term at (j, i), so over
+            # the whole loop both together sum to twice the first.
+            rho += 2.0 * (with_market[j] / variance) * with_i
+            rho -= with_market[i] * with_market[j] / variance**2 * with_variance
+
+    gamma = sum(
+        (target_ml[i][j] - sample_ml[i][j]) ** 2 for i in range(size) for j in range(size)
+    )
+    # gamma == 0 is a sample that already is what the factor implies, read as
+    # under the other targets: taking the target costs nothing.
+    unclamped = 1.0 if gamma == 0.0 else (pi - rho) / gamma / count
+    intensity = min(1.0, max(0.0, unclamped))
+    rescaled = _rescale_target(target_ml, unbiased)
+    matrix = blend(unbiased, rescaled, intensity)
+    return Shrunk(
+        matrix=matrix,
+        intensity=intensity,
+        sample=unbiased,
+        target=rescaled,
+        average_correlation=average_correlation(sample_ml),
+        unclamped_intensity=unclamped,
+        diagnostics=diagnose(matrix, observations=count),
+        target_kind=ShrinkageTarget.SINGLE_FACTOR,
+    )
+
+
 def _rescale_target(target_ml: Matrix, unbiased: Matrix) -> Matrix:
     """Express the target against the unbiased sample's variances.
 
@@ -461,4 +610,5 @@ __all__ = [
     "portfolio_variance",
     "sample_covariance",
     "scaled_identity_target",
+    "single_factor_target",
 ]
