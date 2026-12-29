@@ -24,6 +24,21 @@ unconditional variance to exist at all. EWMA is the boundary case
 ``omega = 0``, ``alpha + beta = 1`` — a process with infinite unconditional
 variance, which is why it cannot mean-revert.
 
+The recursion above is symmetric: a return reaches tomorrow's variance only
+through its square, so a 5% loss and a 5% gain raise it by the same amount.
+Equity volatility does not behave like that — it rises more after a fall — and
+the leverage term of Glosten, Jagannathan and Runkle (1993) is the standard
+way to say so::
+
+    variance[t] = omega + (alpha + gamma * [residual[t-1] < 0]) * residual[t-1]^2
+                  + beta * variance[t-1]
+
+``gamma`` is the extra weight a loss carries over a gain of the same size. It
+is off unless asked for, and with it off every figure is the symmetric model's
+to the bit. With it on, the persistence is ``alpha + gamma / 2 + beta``: the
+indicator is on half the time for any innovation symmetric about zero, which
+both the normal and the standardised Student-t are.
+
 The fit is by maximum likelihood over a parameterisation that *cannot leave*
 the admissible region, rather than by a penalty applied after the optimiser has
 already wandered out of it. See :func:`_from_free` for why that choice is not
@@ -134,6 +149,26 @@ class Garch:
     #: adding log returns is the horizon return and adding simple ones is not.
     #: See :func:`~shortfall.horizon.horizon_risk`.
     convention: Convention = Convention.SIMPLE
+    #: The leverage term: what a negative residual adds to ``alpha``. Zero for a
+    #: symmetric fit. Negative is admissible and means the opposite asymmetry,
+    #: gains moving the variance more than losses; the fit never lets ``alpha +
+    #: gamma`` fall below zero, so the variance stays positive either way.
+    gamma: float = 0.0
+
+    #: True when ``gamma`` was estimated rather than fixed at zero. Read this
+    #: rather than ``gamma != 0``: a leveraged fit can land on a ``gamma`` that
+    #: is zero to every printed digit and is still a different model, with one
+    #: more estimated parameter.
+    leveraged: bool = False
+
+    @property
+    def downside_alpha(self) -> float:
+        """``alpha + gamma``: how hard a loss hits tomorrow's variance.
+
+        :attr:`alpha` is then the weight on a gain. The ratio of the two is
+        the asymmetry a reader usually wants, and it is not ``gamma`` itself.
+        """
+        return self.alpha + self.gamma
 
     @property
     def degrees_identified(self) -> bool:
@@ -199,8 +234,14 @@ class Garch:
 
     @property
     def persistence(self) -> float:
-        """``alpha + beta``. How much of a shock is still there tomorrow."""
-        return self.alpha + self.beta
+        """``alpha + gamma / 2 + beta``. How much of a shock is still there tomorrow.
+
+        Without a leverage term this is ``alpha + beta``. With one, a negative
+        residual arrives half the time under any innovation symmetric about
+        zero, so the leverage term contributes half its weight to the
+        expected next variance.
+        """
+        return self.alpha + 0.5 * self.gamma + self.beta
 
     @property
     def long_run_variance(self) -> float:
@@ -263,7 +304,8 @@ class Garch:
         already the forecast made from returns strictly before ``t``.
         """
         residual = last_return - self.mean
-        return self.omega + self.alpha * residual * residual + self.beta * self.variances[-1]
+        weight = self.alpha + self.gamma if residual < 0.0 else self.alpha
+        return self.omega + weight * residual * residual + self.beta * self.variances[-1]
 
     def forecast(self, steps: int, *, last_return: float | None = None) -> tuple[float, ...]:
         """Variance forecasts for the next ``steps`` periods.
@@ -320,10 +362,15 @@ def garch_variances(
     omega: float,
     alpha: float,
     beta: float,
+    gamma: float = 0.0,
     mean: float = 0.0,
     seed: float | None = None,
 ) -> list[float]:
     """Run the recursion forward, without fitting anything.
+
+    ``gamma`` is the leverage term, added to ``alpha`` for a negative residual.
+    It may be negative, down to ``-alpha``: below that a loss would subtract
+    from the variance.
 
     The first variance is the seed — the sample variance unless one is given.
     That does use the whole sample, which is the standard treatment and is the
@@ -339,6 +386,11 @@ def garch_variances(
             f"alpha and beta are non-negative, got alpha={alpha!r}, beta={beta!r}; "
             "a negative one can drive the conditional variance below zero"
         )
+    if alpha + gamma < 0.0:
+        raise ValueError(
+            f"alpha + gamma is non-negative, got alpha={alpha!r}, gamma={gamma!r}; "
+            "below zero a loss would subtract from the variance"
+        )
     count = len(returns)
     if count < 2:
         raise TooShort(f"the recursion needs at least 2 observations, got {count}")
@@ -349,7 +401,8 @@ def garch_variances(
     for value in returns:
         out.append(variance)
         residual = value - mean
-        variance = omega + alpha * residual * residual + beta * variance
+        weight = alpha + gamma if residual < 0.0 else alpha
+        variance = omega + weight * residual * residual + beta * variance
     return out
 
 
@@ -362,6 +415,7 @@ def _negative_log_likelihood(
     mean: float,
     seed: float,
     degrees: float | None = None,
+    gamma: float = 0.0,
 ) -> float:
     """Minus the log-likelihood, which is what gets minimised.
 
@@ -392,7 +446,8 @@ def _negative_log_likelihood(
             total -= standardised_t_log_pdf(
                 residual / math.sqrt(variance), degrees
             ) - 0.5 * math.log(variance)
-        variance = omega + alpha * residual * residual + beta * variance
+        weight = alpha + gamma if residual < 0.0 else alpha
+        variance = omega + weight * residual * residual + beta * variance
     return total
 
 
@@ -405,9 +460,13 @@ def _sigmoid(x: float) -> float:
 
 
 def _from_free(
-    free: Sequence[float], *, target: float | None, innovation: Innovation = Innovation.NORMAL
-) -> tuple[float, float, float, float | None]:
-    """Map unconstrained coordinates to ``(omega, alpha, beta)``.
+    free: Sequence[float],
+    *,
+    target: float | None,
+    innovation: Innovation = Innovation.NORMAL,
+    leverage: bool = False,
+) -> tuple[float, float, float, float | None, float]:
+    """Map unconstrained coordinates to ``(omega, alpha, beta, degrees, gamma)``.
 
     The constraints are that all three are positive and that ``alpha + beta``
     is below one. Enforcing them by transform rather than by penalty is the
@@ -431,20 +490,38 @@ def _from_free(
     above it is flat, and a simplex on a flat surface walks until it runs out of
     iterations and then reports not having converged, which would turn a series
     with ordinary thin tails into a failed fit.
+
+    The leverage term takes the coordinate after the split. The share of the
+    persistence that ``free[2]`` hands to the shock is ``alpha + gamma / 2``,
+    and ``tanh(free[3])`` tilts it: a gain is weighted ``shock * (1 - tilt)``
+    and a loss ``shock * (1 + tilt)``. Both stay non-negative for every tilt in
+    ``(-1, 1)``, so the variance cannot go negative, and the persistence
+    constraint is untouched by the tilt. The symmetric model sits at a tilt of
+    zero, in the interior rather than on an edge, which is what lets the
+    likelihood-ratio test in :func:`leverage_test` use the ordinary
+    chi-square.
     """
     persistence = MAX_PERSISTENCE * _sigmoid(free[1])
     weight = _sigmoid(free[2])
-    alpha = persistence * weight
-    beta = persistence - alpha
+    gamma = 0.0
+    if leverage:
+        shock = persistence * weight
+        tilt = math.tanh(free[3])
+        alpha = shock * (1.0 - tilt)
+        gamma = 2.0 * shock * tilt
+    else:
+        alpha = persistence * weight
+    beta = persistence - alpha - 0.5 * gamma
     # Variance targeting: the long-run level is the sample variance, so omega
     # follows from the persistence rather than being searched over.
     omega = target * (1.0 - persistence) if target is not None else math.exp(free[0])
+    tail = 4 if leverage else 3
     degrees = (
-        MIN_DEGREES + (MAX_DEGREES - MIN_DEGREES) * _sigmoid(free[3])
+        MIN_DEGREES + (MAX_DEGREES - MIN_DEGREES) * _sigmoid(free[tail])
         if innovation is Innovation.STUDENT_T
         else None
     )
-    return omega, alpha, beta, degrees
+    return omega, alpha, beta, degrees, gamma
 
 
 def _stretch(
@@ -540,6 +617,7 @@ def fit_garch(
     strict: bool = True,
     max_iterations: int = 4000,
     innovation: Innovation = Innovation.NORMAL,
+    leverage: bool = False,
 ) -> Garch:
     """Fit a GARCH(1,1) by maximum likelihood.
 
@@ -567,6 +645,12 @@ def fit_garch(
     the accumulation of log returns and the accumulation of simple ones are
     different arithmetic, and the model is the only thing in a position to say
     which it was fitted on. The parameters themselves do not depend on it.
+
+    ``leverage`` adds the term of Glosten, Jagannathan and Runkle: a loss is
+    weighted ``alpha + gamma`` in the next variance and a gain ``alpha``. It is
+    a fifth coordinate in the same search, started at no asymmetry. Whether the
+    data wants it is a question for :func:`leverage_test` rather than for the
+    size of the estimate.
 
     ``strict`` raises when the optimiser runs out of iterations. Setting it
     false returns the best point found with :attr:`Garch.converged` false,
@@ -604,7 +688,9 @@ def fit_garch(
     target = sample_variance if variance_targeting else None
 
     def objective(free: Sequence[float]) -> float:
-        omega, alpha, beta, degrees = _from_free(free, target=target, innovation=innovation)
+        omega, alpha, beta, degrees, gamma = _from_free(
+            free, target=target, innovation=innovation, leverage=leverage
+        )
         return _negative_log_likelihood(
             values,
             omega=omega,
@@ -613,6 +699,7 @@ def fit_garch(
             mean=centre,
             seed=sample_variance,
             degrees=degrees,
+            gamma=gamma,
         )
 
     # Started from alpha near 0.08 and beta near 0.90, which is where daily
@@ -625,6 +712,11 @@ def fit_garch(
         math.log(persistence / (MAX_PERSISTENCE - persistence)),
         math.log(weight / (1.0 - weight)),
     ]
+    if leverage:
+        # No asymmetry to begin with. The simplex's first step from a zero
+        # coordinate is half a unit, a tilt of 0.46 either way, which is wide
+        # enough to find an equity-sized leverage term from the first move.
+        start.append(0.0)
     if innovation is Innovation.STUDENT_T:
         # Started at eight degrees of freedom: fat enough that the likelihood
         # has a gradient towards either answer, and well inside the identified
@@ -642,7 +734,9 @@ def fit_garch(
             "from the search."
         )
 
-    omega, alpha, beta, degrees = _from_free(best, target=target, innovation=innovation)
+    omega, alpha, beta, degrees, gamma = _from_free(
+        best, target=target, innovation=innovation, leverage=leverage
+    )
     return Garch(
         omega=omega,
         alpha=alpha,
@@ -650,7 +744,13 @@ def fit_garch(
         mean=centre,
         variances=tuple(
             garch_variances(
-                values, omega=omega, alpha=alpha, beta=beta, mean=centre, seed=sample_variance
+                values,
+                omega=omega,
+                alpha=alpha,
+                beta=beta,
+                gamma=gamma,
+                mean=centre,
+                seed=sample_variance,
             )
         ),
         log_likelihood=-negative,
@@ -661,6 +761,8 @@ def fit_garch(
         innovation=innovation,
         degrees_of_freedom=degrees,
         convention=convention,
+        gamma=gamma,
+        leveraged=leverage,
     )
 
 
@@ -743,6 +845,82 @@ def fat_tail_test(
     )
 
 
+@dataclass(frozen=True)
+class Leverage:
+    """Whether losses move the variance more than gains, by likelihood ratio."""
+
+    #: ``2 * (log L with the leverage term - log L without it)``. Never
+    #: meaningfully negative: the symmetric model is the leveraged one at a
+    #: tilt of zero, an interior point the search can reach, so a slightly
+    #: negative figure is the optimiser's tolerance and nothing else.
+    statistic: float
+    #: Upper tail of a chi-square with one degree of freedom at the statistic.
+    #: Unlike :attr:`FatTail.p_value` this is the ordinary asymptotic null and
+    #: not a conservative bound: the restriction ``gamma = 0`` sits inside the
+    #: parameter space, not on its edge, because ``gamma`` may be negative.
+    p_value: float
+    #: The leverage term the asymmetric fit estimated.
+    gamma: float
+    #: ``alpha`` of the asymmetric fit, the weight on a gain.
+    alpha: float
+    symmetric_log_likelihood: float
+    asymmetric_log_likelihood: float
+
+    @property
+    def asymmetric(self) -> bool:
+        """Rejects symmetry at 5%."""
+        return self.p_value < 0.05
+
+    @property
+    def downside_ratio(self) -> float:
+        """``(alpha + gamma) / alpha``: a loss's weight over a gain's.
+
+        Infinite when the fit puts no weight on a gain at all, which daily
+        equity index data does often enough not to be exotic: a fitted
+        ``alpha`` of zero says every bit of the shock term arrives through
+        losses.
+        """
+        if self.alpha <= 0.0:
+            return math.inf
+        return (self.alpha + self.gamma) / self.alpha
+
+
+def leverage_test(
+    returns: Sequence[float] | ReturnSeries,
+    *,
+    variance_targeting: bool = False,
+    mean: float | None = None,
+    innovation: Innovation = Innovation.NORMAL,
+) -> Leverage:
+    """Fit with and without the leverage term and compare them.
+
+    Both fits use the same innovation, so the statistic measures the asymmetry
+    and nothing else. A leverage term fitted under a normal likelihood to a
+    fat-tailed series partly stands in for the tail it was not given, which is
+    the reason ``innovation`` is passed through rather than fixed.
+    """
+    values = list(returns.values) if isinstance(returns, ReturnSeries) else list(returns)
+    symmetric = fit_garch(
+        values, variance_targeting=variance_targeting, mean=mean, innovation=innovation
+    )
+    asymmetric = fit_garch(
+        values,
+        variance_targeting=variance_targeting,
+        mean=mean,
+        innovation=innovation,
+        leverage=True,
+    )
+    statistic = 2.0 * (asymmetric.log_likelihood - symmetric.log_likelihood)
+    return Leverage(
+        statistic=statistic,
+        p_value=chi_square_sf(max(statistic, 0.0), 1.0),
+        gamma=asymmetric.gamma,
+        alpha=asymmetric.alpha,
+        symmetric_log_likelihood=symmetric.log_likelihood,
+        asymmetric_log_likelihood=asymmetric.log_likelihood,
+    )
+
+
 def garch_forecast_series(
     returns: Sequence[float] | ReturnSeries, *, variance_targeting: bool = False
 ) -> tuple[Garch, tuple[float, ...]]:
@@ -768,8 +946,10 @@ __all__ = [
     "Garch",
     "GarchDidNotConverge",
     "Innovation",
+    "Leverage",
     "fat_tail_test",
     "fit_garch",
     "garch_forecast_series",
     "garch_variances",
+    "leverage_test",
 ]

@@ -37,9 +37,7 @@ from shortfall import (
     ShrinkageTarget,
     constant_correlation_target,
     fit_copula,
-    fit_garch,
     fit_mixture,
-    garch_variances,
     horizon_mixture,
     ledoit_wolf,
     occupation_law,
@@ -71,37 +69,6 @@ def correlated_panel(seed: int, observations: int = 400) -> Panel:
 
 
 # --- one predicate per line of the list ----------------------------------- #
-
-
-def the_variance_recursion_is_symmetric() -> None:
-    """Flip the sign of a loss and every later variance holds still, exactly.
-
-    The seed is passed rather than left to default, because the default is the
-    sample variance about the sample mean and flipping one return moves the
-    mean. With the seed fixed and a zero mean the recursion sees each return
-    only through its square, so the two paths agree to the last bit. A leverage
-    term would make the loss raise the next variance by more than the gain does.
-    """
-    rng = random.Random(7)
-    returns = [rng.gauss(0.0, 0.01) for _ in range(300)]
-    shock = 150
-    returns[shock] = -0.05
-    flipped = list(returns)
-    flipped[shock] = 0.05
-    kwargs = {"omega": 2e-6, "alpha": 0.08, "beta": 0.9, "mean": 0.0, "seed": 1e-4}
-    down = garch_variances(returns, **kwargs)
-    up = garch_variances(flipped, **kwargs)
-    assert down[shock + 1] > down[shock], "the shock did not reach the variance"
-    assert down == up
-    assert parameters(garch_variances) == ("returns", "omega", "alpha", "beta", "mean", "seed")
-    assert parameters(fit_garch) == (
-        "returns",
-        "variance_targeting",
-        "mean",
-        "strict",
-        "max_iterations",
-        "innovation",
-    )
 
 
 def the_copulas_are_elliptical() -> None:
@@ -159,10 +126,6 @@ def shrinkage_has_no_factor_target() -> None:
 
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
-    (
-        "The variance process has no leverage term.",
-        the_variance_recursion_is_symmetric,
-    ),
     (
         "The copulas are elliptical, so both tails are the same.",
         the_copulas_are_elliptical,

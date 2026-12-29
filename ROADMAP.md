@@ -1781,3 +1781,40 @@ Over forty seeds the identity's loss under a common factor was 1.77 times
 constant correlation's; over the twenty the test runs it is 2.35. Both say the
 same thing about which target to use and neither is a constant, which is why
 the test asserts a band and the front page quotes the run the test makes.
+
+## Phase 38 — A loss is louder than a gain
+
+Closes the first line of phase 35's list: the variance recursion saw a return
+only through its square.
+
+- [x] `fit_garch(..., leverage=True)`: the term of Glosten, Jagannathan and
+      Runkle (1993), a loss weighted `alpha + gamma` and a gain `alpha`, as a
+      further coordinate of the same likelihood search under either innovation
+- [x] A parameterisation that tilts the shock weight between gains and losses
+      inside the persistence constraint, so the variance stays positive for any
+      tilt and no asymmetry is an interior point
+- [x] `garch_variances(..., gamma=...)`, admissible down to `-alpha`, and the
+      persistence read as `alpha + gamma / 2 + beta`
+- [x] `leverage_test` and `Leverage`: the likelihood ratio against the symmetric
+      fit under the same innovation, read against the ordinary chi-square
+- [x] The horizon simulation's recursion carries the term
+- [x] `volatility --leverage`, with `gamma` and whether it was fitted in the
+      JSON output
+- [x] Every symmetric fit confirmed bit-identical to the model before the
+      change, over both innovations, with and without variance targeting
+- [x] The known-gaps line and its predicate retired
+
+### Measured, not assumed
+
+On forty series of 2,000 observations from `gamma = 0.12` the estimate averaged
+0.121 with a standard deviation of 0.020. A first draft of the recovery test
+also asserted that a loss's weight was at least three times a gain's on every
+seed, which reads naturally off a true ratio of seven and is not what twenty
+fits do: with `gamma` near its low end and `alpha` near its high end the ratio
+falls under three. The bound that holds is that `gamma` is positive on every
+seed, and that is what the test now says.
+
+The size check first ran over thirty symmetric series and counted five
+rejections. Over two hundred the count was twelve, 6%. The first thirty seeds
+simply hold five of the twelve, so the check now runs over a hundred, where
+nine reject, and allows ten.

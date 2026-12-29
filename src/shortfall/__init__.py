@@ -430,10 +430,12 @@ from .volatility import (
     Garch,
     GarchDidNotConverge,
     Innovation,
+    Leverage,
     fat_tail_test,
     fit_garch,
     garch_forecast_series,
     garch_variances,
+    leverage_test,
 )
 
 __version__ = "0.1.0"
@@ -541,6 +543,7 @@ __all__ = [
     "Innovation",
     "Innovations",
     "Interval",
+    "Leverage",
     "LossPortfolio",
     "LossTail",
     "Marginal",
@@ -711,6 +714,7 @@ __all__ = [
     "lattice_span",
     "least_squares",
     "ledoit_wolf",
+    "leverage_test",
     "linear_form",
     "linear_maximum_loss",
     "longest_underwater",

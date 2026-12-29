@@ -392,6 +392,7 @@ def horizon_risk(
     chosen = fitted.convention if convention is None else convention
     start = fitted.next_variance(returns[-1])
     omega, alpha, beta, mean = fitted.omega, fitted.alpha, fitted.beta, fitted.mean
+    downside = alpha + fitted.gamma
     parametric_t = innovations is Innovations.PARAMETRIC and (
         fitted.innovation is Innovation.STUDENT_T and degrees is not None
     )
@@ -427,7 +428,8 @@ def horizon_risk(
                 if growth <= 0.0:
                     growth = 0.0
                     ruined += 1
-            variance = omega + alpha * residual * residual + beta * variance
+            weight = downside if residual < 0.0 else alpha
+            variance = omega + weight * residual * residual + beta * variance
         totals.append(total)
         if compounding:
             accumulated.append(growth - 1.0)
