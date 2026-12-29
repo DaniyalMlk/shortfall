@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All thirty-seven phases are done. The first
+`ROADMAP.md` says what is built. All thirty-eight phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -56,7 +56,7 @@ python examples/worst_case_scenario.py  # joint stress against one factor at a t
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2239 tests, run on Python 3.10 through 3.14.
+Behind them: 2263 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -671,6 +671,42 @@ freedom the 99% value at risk is 12.0% above the normal figure and the expected
 shortfall 29.4% above; at 99.5% they are 21.3% and 40.6%. A desk that checks its
 value at risk against breach counts and never looks at the expected shortfall has
 been measuring the smaller of the two errors.
+
+### A loss is louder than a gain
+
+GARCH(1,1) sees a return only through its square, so a 5% fall and a 5% rise
+raise tomorrow's variance by the same amount. Equity volatility rises more after
+the fall. `leverage=True` adds the term of Glosten, Jagannathan and Runkle: a loss
+is weighted `alpha + gamma` in the next variance and a gain `alpha`.
+
+```python
+from shortfall import fit_garch, leverage_test
+
+verdict = leverage_test(returns)
+verdict.asymmetric             # True
+verdict.downside_ratio         # a loss's weight over a gain's
+
+fitted = fit_garch(returns, leverage=True)
+fitted.gamma, fitted.downside_alpha
+```
+
+On forty series of 2,000 observations drawn with `gamma = 0.12`, the fit returned
+a mean of 0.121 with a standard deviation of 0.020. The test compares the fits
+with and without the term under the same innovation, and its p-value is the
+ordinary chi-square with one degree of freedom rather than the conservative
+bound the fat-tail test has to use: `gamma` may be negative, so no asymmetry is
+an interior point, not an edge. On two hundred symmetric series of 1,000
+observations a nominal 5% test rejected 12 times; on forty asymmetric ones it
+rejected 39.
+
+**The persistence changes with it.** A loss arrives half the time under any
+innovation symmetric about zero, so the persistence is `alpha + gamma / 2 + beta`.
+Reading it as `alpha + beta` on the series above puts the long-run variance at a
+quarter of what the path shows. The horizon simulation carries the term in its
+own recursion too; left out there, the simulated twenty-period spread on one of those
+series comes out 19% below the closed form it is checked against. With the term
+off, every figure is the symmetric model's to the bit, and `volatility
+--leverage` fits it from the command line.
 
 ### Filtering, and which filter
 
