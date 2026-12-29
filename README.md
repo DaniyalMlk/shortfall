@@ -2225,10 +2225,6 @@ the gap is closed, so a line cannot outlive the gap it describes. What the
 library refuses on purpose is documented beside the behaviour it protects and
 is not repeated here.
 
-- **The variance process has no leverage term.** GARCH(1,1) sees each return
-  only through its square, so a 5% loss and a 5% gain raise tomorrow's variance
-  by exactly the same amount. Equity volatility responds more to the loss. The
-  innovations can be fat-tailed; the recursion is symmetric either way.
 - **The copulas are elliptical, so both tails are the same.** Gaussian and
   Student t, with one tail-dependence coefficient serving the crash tail and
   the rally tail alike. Assets that fall together more often than they rise together
