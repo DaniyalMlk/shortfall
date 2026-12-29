@@ -16,9 +16,11 @@ import pytest
 from shortfall import (
     Innovation,
     Innovations,
+    Leverage,
     fit_garch,
     garch_variances,
     horizon_risk,
+    leverage_test,
 )
 
 #: The process every asymmetric series below is drawn from. A gain is weighted
@@ -199,3 +201,62 @@ def test_the_simulated_horizon_carries_the_leverage_term() -> None:
         fitted, returns, steps=20, paths=40_000, innovations=Innovations.PARAMETRIC, seed=1
     )
     assert result.additive_volatility == pytest.approx(result.analytic_volatility, rel=0.015)
+
+
+# --- the test --------------------------------------------------------------- #
+
+
+def test_symmetric_data_is_not_called_asymmetric_more_than_its_share() -> None:
+    """Size, over a hundred symmetric series of 1,000 observations.
+
+    Measured: 9 rejections in these hundred and 12 in the first two hundred,
+    against a nominal 5%. Ten or fewer in a hundred is what an exact 5% test
+    does 97% of the time. Rejections cluster by seed — five of the first
+    thirty — which is why the count is not taken over fewer series.
+    """
+    verdicts = [
+        leverage_test(simulate(seed, 1000, alpha=0.08, gamma=0.0)) for seed in range(100)
+    ]
+    assert sum(verdict.asymmetric for verdict in verdicts) <= 10
+    assert all(verdict.statistic > -1e-6 for verdict in verdicts)
+
+
+def test_asymmetric_data_is_called_asymmetric() -> None:
+    """Power. Measured at 39 of 40 on 1,000 observations from gamma = 0.12."""
+    verdicts = [leverage_test(simulate(seed, 1000)) for seed in range(30)]
+    assert sum(verdict.asymmetric for verdict in verdicts) >= 27
+    assert all(verdict.gamma > 0.0 for verdict in verdicts if verdict.asymmetric)
+
+
+def test_the_test_matches_the_two_fits_it_compares() -> None:
+    returns = simulate(5, 1500)
+    verdict = leverage_test(returns, variance_targeting=True, innovation=Innovation.NORMAL)
+    symmetric = fit_garch(returns, variance_targeting=True)
+    asymmetric = fit_garch(returns, variance_targeting=True, leverage=True)
+    assert verdict.symmetric_log_likelihood == symmetric.log_likelihood
+    assert verdict.asymmetric_log_likelihood == asymmetric.log_likelihood
+    assert verdict.gamma == asymmetric.gamma
+    assert verdict.downside_ratio == pytest.approx(
+        asymmetric.downside_alpha / asymmetric.alpha, rel=1e-12, abs=0.0
+    )
+
+
+def test_a_gain_with_no_weight_is_an_infinite_ratio() -> None:
+    verdict = Leverage(
+        statistic=30.0,
+        p_value=1e-7,
+        gamma=0.15,
+        alpha=0.0,
+        symmetric_log_likelihood=0.0,
+        asymmetric_log_likelihood=15.0,
+    )
+    assert verdict.asymmetric
+    assert verdict.downside_ratio == math.inf
+
+
+def test_leverage_test_reads_a_mean_it_is_given() -> None:
+    returns = simulate(6, 1200)
+    verdict = leverage_test(returns, mean=0.0)
+    assert verdict.asymmetric_log_likelihood == fit_garch(
+        returns, mean=0.0, leverage=True
+    ).log_likelihood

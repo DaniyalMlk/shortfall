@@ -497,8 +497,9 @@ def _from_free(
     and a loss ``shock * (1 + tilt)``. Both stay non-negative for every tilt in
     ``(-1, 1)``, so the variance cannot go negative, and the persistence
     constraint is untouched by the tilt. The symmetric model sits at a tilt of
-    zero, in the interior rather than on an edge, which is what lets a
-    likelihood-ratio test against it use the ordinary chi-square.
+    zero, in the interior rather than on an edge, which is what lets the
+    likelihood-ratio test in :func:`leverage_test` use the ordinary
+    chi-square.
     """
     persistence = MAX_PERSISTENCE * _sigmoid(free[1])
     weight = _sigmoid(free[2])
@@ -648,7 +649,7 @@ def fit_garch(
     ``leverage`` adds the term of Glosten, Jagannathan and Runkle: a loss is
     weighted ``alpha + gamma`` in the next variance and a gain ``alpha``. It is
     a fifth coordinate in the same search, started at no asymmetry. Whether the
-    data wants it is a question for a likelihood ratio rather than for the
+    data wants it is a question for :func:`leverage_test` rather than for the
     size of the estimate.
 
     ``strict`` raises when the optimiser runs out of iterations. Setting it
@@ -844,6 +845,82 @@ def fat_tail_test(
     )
 
 
+@dataclass(frozen=True)
+class Leverage:
+    """Whether losses move the variance more than gains, by likelihood ratio."""
+
+    #: ``2 * (log L with the leverage term - log L without it)``. Never
+    #: meaningfully negative: the symmetric model is the leveraged one at a
+    #: tilt of zero, an interior point the search can reach, so a slightly
+    #: negative figure is the optimiser's tolerance and nothing else.
+    statistic: float
+    #: Upper tail of a chi-square with one degree of freedom at the statistic.
+    #: Unlike :attr:`FatTail.p_value` this is the ordinary asymptotic null and
+    #: not a conservative bound: the restriction ``gamma = 0`` sits inside the
+    #: parameter space, not on its edge, because ``gamma`` may be negative.
+    p_value: float
+    #: The leverage term the asymmetric fit estimated.
+    gamma: float
+    #: ``alpha`` of the asymmetric fit, the weight on a gain.
+    alpha: float
+    symmetric_log_likelihood: float
+    asymmetric_log_likelihood: float
+
+    @property
+    def asymmetric(self) -> bool:
+        """Rejects symmetry at 5%."""
+        return self.p_value < 0.05
+
+    @property
+    def downside_ratio(self) -> float:
+        """``(alpha + gamma) / alpha``: a loss's weight over a gain's.
+
+        Infinite when the fit puts no weight on a gain at all, which daily
+        equity index data does often enough not to be exotic: a fitted
+        ``alpha`` of zero says every bit of the shock term arrives through
+        losses.
+        """
+        if self.alpha <= 0.0:
+            return math.inf
+        return (self.alpha + self.gamma) / self.alpha
+
+
+def leverage_test(
+    returns: Sequence[float] | ReturnSeries,
+    *,
+    variance_targeting: bool = False,
+    mean: float | None = None,
+    innovation: Innovation = Innovation.NORMAL,
+) -> Leverage:
+    """Fit with and without the leverage term and compare them.
+
+    Both fits use the same innovation, so the statistic measures the asymmetry
+    and nothing else. A leverage term fitted under a normal likelihood to a
+    fat-tailed series partly stands in for the tail it was not given, which is
+    the reason ``innovation`` is passed through rather than fixed.
+    """
+    values = list(returns.values) if isinstance(returns, ReturnSeries) else list(returns)
+    symmetric = fit_garch(
+        values, variance_targeting=variance_targeting, mean=mean, innovation=innovation
+    )
+    asymmetric = fit_garch(
+        values,
+        variance_targeting=variance_targeting,
+        mean=mean,
+        innovation=innovation,
+        leverage=True,
+    )
+    statistic = 2.0 * (asymmetric.log_likelihood - symmetric.log_likelihood)
+    return Leverage(
+        statistic=statistic,
+        p_value=chi_square_sf(max(statistic, 0.0), 1.0),
+        gamma=asymmetric.gamma,
+        alpha=asymmetric.alpha,
+        symmetric_log_likelihood=symmetric.log_likelihood,
+        asymmetric_log_likelihood=asymmetric.log_likelihood,
+    )
+
+
 def garch_forecast_series(
     returns: Sequence[float] | ReturnSeries, *, variance_targeting: bool = False
 ) -> tuple[Garch, tuple[float, ...]]:
@@ -869,8 +946,10 @@ __all__ = [
     "Garch",
     "GarchDidNotConverge",
     "Innovation",
+    "Leverage",
     "fat_tail_test",
     "fit_garch",
     "garch_forecast_series",
     "garch_variances",
+    "leverage_test",
 ]
