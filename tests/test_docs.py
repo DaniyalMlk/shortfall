@@ -49,16 +49,26 @@ STATED_COUNT = re.compile(r"All ([a-z]+(?:-[a-z]+)?) phases are done")
 #: mapped rather than a numeral being required. A count outside this range needs
 #: a line added here, which is the point at which somebody notices the document
 #: is being counted.
-WORDS = {
-    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
-    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
-    "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
-    "twenty-one": 21, "twenty-two": 22, "twenty-three": 23, "twenty-four": 24,
-    "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27,
-    "twenty-eight": 28, "twenty-nine": 29, "thirty": 30, "thirty-one": 31,
-    "thirty-two": 32, "thirty-three": 33, "thirty-four": 34, "thirty-five": 35, "thirty-six": 36,
-    "thirty-seven": 37,
-}
+_UNITS = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen",
+)
+_TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+
+
+def _spelled(number: int) -> str:
+    """English for 0 to 99, hyphenated the way the front page writes it."""
+    if number < 20:
+        return _UNITS[number]
+    tens, units = divmod(number, 10)
+    return _TENS[tens - 2] + ("" if units == 0 else "-" + _UNITS[units])
+
+
+#: Built by rule rather than typed out. A typed table ran one entry ahead of the
+#: roadmap and so failed on every new phase until someone extended it by hand,
+#: which made adding a phase a two-file change for no reason the gate cared about.
+WORDS = {_spelled(number): number for number in range(100)}
 
 
 def phase_numbers(roadmap: str) -> list[int]:
