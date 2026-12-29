@@ -290,6 +290,20 @@ def test_the_shrinkage_target_reaches_the_estimate(tmp_path: Path) -> None:
     )
 
 
+def test_the_single_factor_target_reaches_the_estimate_on_the_equal_weighted_market(
+    tmp_path: Path,
+) -> None:
+    path = sample_file(tmp_path / "r.csv")
+    code, output = run("--json", "risk", str(path), "--shrink-target", "single_factor")
+    assert code == 0
+    panel = read_table(path).panel
+    matrix = ledoit_wolf(panel, target=ShrinkageTarget.SINGLE_FACTOR).matrix
+    expected = math.sqrt(portfolio_variance([1.0 / 3.0] * 3, matrix))
+    assert json.loads(output)["volatility"] == pytest.approx(expected, rel=1e-12, abs=0.0)
+    code, default = run("--json", "risk", str(path), "--shrink")
+    assert json.loads(default)["volatility"] != json.loads(output)["volatility"]
+
+
 def test_an_unknown_shrinkage_target_is_a_usage_error(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as raised:
         build_parser().parse_args(

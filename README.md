@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All thirty-eight phases are done. The first
+`ROADMAP.md` says what is built. All thirty-nine phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -903,6 +903,7 @@ from shortfall import ShrinkageTarget, ledoit_wolf
 
 ledoit_wolf(panel)                                          # constant correlation
 ledoit_wolf(panel, target=ShrinkageTarget.SCALED_IDENTITY)  # Ledoit and Wolf, 2004
+ledoit_wolf(panel, target="single_factor", market=market)   # a one-factor model
 ```
 
 The other is the scaled identity: the average variance on the diagonal and zero
@@ -917,7 +918,22 @@ uncorrelated with differing volatilities or share a common factor. So the
 choice is a question about the data, and the default is the one that suits
 returns.
 
-Reusing the constant-correlation code for it is a trap worth naming. That
+The third is the single-factor target: every covariance replaced by the one a
+one-factor model implies, `beta_i beta_j var(m)`, variances untouched. `market`
+is the factor, a `ReturnSeries` on the panel's index and in its convention, and
+left out it is the equal-weighted average of the panel, as in Ledoit and Wolf's
+paper. The intensity and the target are checked against a transcription of the
+paper's matrix formulas, which shares nothing with the implementation but the
+paper, to 1e-11 relative. Constant correlation forces every pair to one
+correlation, so the factor target is for assets that load on a common factor
+unequally. On ten assets, forty observations and the equal-weighted market,
+its loss is 0.84 times constant correlation's when the betas differ and 1.94
+times when they are equal, where constant correlation is exactly right with one
+parameter and the factor spends ten. Handing in the factor itself rather than
+the average, which carries the assets' own noise into every beta, takes the
+second figure down but not below one.
+
+Reusing the constant-correlation code for the identity is a trap worth naming. That
 target is rebuilt on the unbiased convention through its correlations, putting
 every asset's own variance back on the diagonal. Applied to the identity it
 keeps the zeros and restores the variances, which is the *diagonal* target — a
@@ -2268,12 +2284,6 @@ is not repeated here.
 - **The regime chain has two states.** `fit_mixture` will fit three or more
   components, but `occupation_law`, `stationary` and `horizon_mixture` describe
   a calm and a stressed state only, and refuse a longer chain.
-- **Covariance shrinkage has no factor-model target.** `ledoit_wolf` shrinks
-  towards constant correlation or the scaled identity, chosen by
-  `ShrinkageTarget`, and both are built from the panel alone. The single-factor
-  target, which needs a market series beside the panel, is not among them.
-  `clip_spectrum` in `cleaning` is the other estimator on offer, which is a
-  different method rather than another target.
 
 ## Development
 

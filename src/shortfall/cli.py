@@ -2768,7 +2768,8 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=[member.value for member in ShrinkageTarget],
                 default=None,
                 help="what the shrinkage pulls towards, and implies --shrink "
-                "(default: constant_correlation)",
+                "(default: constant_correlation); single_factor takes the "
+                "equal-weighted average of the file's columns as the market",
             )
 
     risk = subparsers.add_parser("risk", help="value at risk and expected shortfall")
