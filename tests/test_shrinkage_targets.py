@@ -162,7 +162,7 @@ def test_a_sample_that_is_already_the_target_takes_it() -> None:
 
 def test_an_unknown_target_is_refused() -> None:
     panel = factor_panel(3, 40, 13)
-    for spelling in ("identity", "single_factor", "diagonal"):
+    for spelling in ("identity", "factor", "diagonal"):
         with pytest.raises(ValueError, match="not a valid ShrinkageTarget"):
             ledoit_wolf(panel, target=spelling)
 
