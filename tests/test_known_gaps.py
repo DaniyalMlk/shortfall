@@ -39,7 +39,6 @@ from shortfall import (
     horizon_mixture,
     occupation_law,
     stationary,
-    tail_dependence_coefficient,
 )
 
 README = Path(__file__).resolve().parent.parent / "README.md"
@@ -67,19 +66,31 @@ def correlated_panel(seed: int, observations: int = 400) -> Panel:
 # --- one predicate per line of the list ----------------------------------- #
 
 
-def the_copulas_are_elliptical() -> None:
-    """Two families, refused by name, and one tail-dependence figure for both tails."""
-    assert {member.name for member in Family} == {"GAUSSIAN", "STUDENT_T"}
-    panel = correlated_panel(3)
-    for spelling in ("clayton", "gumbel", "frank"):
-        with pytest.raises(ValueError, match="is not a valid Family"):
-            fit_copula(panel, family=Family(spelling))
-    # Both families that do exist fit the same panel, so the refusal is about
-    # the family and not about the data.
-    fit_copula(panel, family=Family.GAUSSIAN)
-    fit_copula(panel, family=Family.STUDENT_T, degrees_of_freedom=8.0)
-    # Upper and lower are one number: there is no argument to ask for either.
-    assert parameters(tail_dependence_coefficient) == ("correlation", "degrees_of_freedom")
+def heterogeneous_panel(seed: int, observations: int = 400) -> Panel:
+    """Two assets close to each other and a third barely related to either."""
+    rng = random.Random(seed)
+    columns: dict[str, list[float]] = {"a": [], "b": [], "c": []}
+    for _ in range(observations):
+        common = rng.gauss(0.0, 1.0)
+        columns["a"].append(0.01 * (0.95 * common + 0.31 * rng.gauss(0.0, 1.0)))
+        columns["b"].append(0.01 * (0.95 * common + 0.31 * rng.gauss(0.0, 1.0)))
+        columns["c"].append(0.01 * (0.2 * common + 0.98 * rng.gauss(0.0, 1.0)))
+    return Panel.from_columns(columns)
+
+
+def an_archimedean_copula_has_one_parameter() -> None:
+    """Pairs whose taus differ widely get one tail-dependence figure between them."""
+    panel = heterogeneous_panel(5)
+    for family in (Family.CLAYTON, Family.GUMBEL):
+        fitted = fit_copula(panel, family=family)
+        assert isinstance(fitted.parameter, float)
+        taus = [fitted.kendall[0][1], fitted.kendall[0][2], fitted.kendall[1][2]]
+        assert max(taus) - min(taus) > 0.5, taus
+        tails = {(pair.lower_tail, pair.upper_tail) for pair in fitted.tail_dependence()}
+        assert len(tails) == 1, tails
+    # No argument through which a grouping, a nesting or a per-pair parameter
+    # could be passed.
+    assert parameters(fit_copula) == ("panel", "family", "degrees_of_freedom")
 
 
 def the_regime_chain_has_two_states() -> None:
@@ -98,8 +109,8 @@ def the_regime_chain_has_two_states() -> None:
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     (
-        "The copulas are elliptical, so both tails are the same.",
-        the_copulas_are_elliptical,
+        "An Archimedean copula has one parameter for every pair.",
+        an_archimedean_copula_has_one_parameter,
     ),
     (
         "The regime chain has two states.",

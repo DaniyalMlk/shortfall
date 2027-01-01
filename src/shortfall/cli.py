@@ -1308,6 +1308,14 @@ def command_tail(arguments: argparse.Namespace, stream: TextIO) -> dict[str, Any
     return payload
 
 
+_COPULA_LABELS: dict[Family, str] = {
+    Family.GAUSSIAN: "Gaussian",
+    Family.STUDENT_T: "Student-t",
+    Family.CLAYTON: "Clayton",
+    Family.GUMBEL: "Gumbel",
+}
+
+
 def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, Any]:
     parsed = read_table(arguments.returns)
     panel = parsed.panel
@@ -1332,6 +1340,7 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
         "marginal": result.marginal.value,
         "paths": result.paths,
         "degrees_of_freedom": fitted.degrees_of_freedom,
+        "parameter": fitted.parameter,
         "likelihood_ratio": fitted.likelihood_ratio,
         "projected": fitted.projected,
         "value_at_risk": result.value_at_risk,
@@ -1345,20 +1354,23 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
                 "second": pair.second,
                 "correlation": pair.correlation,
                 "coefficient": pair.coefficient,
+                "lower_tail": pair.lower_tail,
+                "upper_tail": pair.upper_tail,
             }
             for pair in pairs
         ],
     }
-    if fitted.family is Family.STUDENT_T:
+    if fitted.family is not Family.GAUSSIAN:
         payload["tail_dependence_premium"] = result.tail_dependence_premium
     if arguments.json:
         return payload
-    label = "Student-t" if fitted.family is Family.STUDENT_T else "Gaussian"
-    degrees = (
-        f" at {fitted.degrees_of_freedom:.1f} degrees of freedom"
-        if fitted.degrees_of_freedom is not None
-        else ""
-    )
+    label = _COPULA_LABELS[fitted.family]
+    if fitted.degrees_of_freedom is not None:
+        degrees = f" at {fitted.degrees_of_freedom:.1f} degrees of freedom"
+    elif fitted.parameter is not None:
+        degrees = f" with parameter {fitted.parameter:.3f}"
+    else:
+        degrees = ""
     print(
         f"{panel.assets} assets over {panel.observations} periods, "
         f"{label} copula{degrees}, {result.paths:,} paths, "
@@ -1396,8 +1408,25 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
             f"dependence assumption and not simulation noise.",
             file=stream,
         )
+    elif fitted.family is not Family.GAUSSIAN:
+        print(
+            f"Expected shortfall is {result.tail_dependence_premium:+.1%} against "
+            f"the same marginals under a Gaussian copula with the same Kendall "
+            f"taus. A {label} copula is drawn from a frailty and "
+            f"shares no draws with the Gaussian one, so the difference carries the "
+            f"noise of two simulations.",
+            file=stream,
+        )
+    if fitted.family is Family.STUDENT_T:
         print(
             f"Likelihood ratio against the Gaussian special case {fitted.likelihood_ratio:.1f}.",
+            file=stream,
+        )
+    elif fitted.family is not Family.GAUSSIAN:
+        print(
+            f"Copula log-likelihood {fitted.log_likelihood:.1f} against the Gaussian "
+            f"copula's {fitted.gaussian_log_likelihood:.1f}. Neither family contains "
+            f"the other, so the difference is a comparison and not a test.",
             file=stream,
         )
     if fitted.projected:
@@ -1407,17 +1436,20 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
             "are not exactly the ones estimated.",
             file=stream,
         )
-    shown = sorted(pairs, key=lambda pair: -pair.coefficient)[: arguments.pairs]
+    shown = sorted(
+        pairs, key=lambda pair: -max(pair.lower_tail, pair.upper_tail)
+    )[: arguments.pairs]
     if shown:
         print("", file=stream)
         table(
             [
-                ["pair", "correlation", "tail dependence"],
+                ["pair", "correlation", "lower tail", "upper tail"],
                 *[
                     [
                         f"{pair.first} / {pair.second}",
                         f"{pair.correlation:+.3f}",
-                        f"{pair.coefficient:.3f}",
+                        f"{pair.lower_tail:.3f}",
+                        f"{pair.upper_tail:.3f}",
                     ]
                     for pair in shown
                 ],
@@ -1426,10 +1458,12 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
         )
         print(
             "\nTail dependence is the limiting probability that one of a pair is "
-            "beyond its own quantile given that the other is. A Gaussian copula "
-            "puts it at zero for every correlation below one; that is a statement "
-            "about quantiles nobody has data for, which are the ones being "
-            "extrapolated to.",
+            "beyond its own quantile given that the other is; the lower tail is "
+            "where both fall, the upper where both rise. A Gaussian copula puts "
+            "both at zero for every correlation below one, a t copula makes them "
+            "equal, and an Archimedean family puts its dependence in one of them. "
+            "Each is a statement about quantiles nobody has data for, which are "
+            "the ones being extrapolated to.",
             file=stream,
         )
     return payload
@@ -2997,9 +3031,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--family",
         choices=[family.value for family in Family],
         default=Family.STUDENT_T.value,
-        help="which elliptical copula to fit. The Student-t has one extra "
-        "parameter, the degrees of freedom, and it is what carries joint tail "
-        "arrival; the Gaussian is the special case it is compared against.",
+        help="which copula to fit. The Student-t has one extra parameter, the "
+        "degrees of freedom, and it is what carries joint tail arrival; the "
+        "Gaussian is the special case it is compared against. Clayton puts its "
+        "dependence in the lower tail only, where every asset falls at once, and "
+        "Gumbel in the upper tail only; each has one parameter for the panel, "
+        "read off the average Kendall tau.",
     )
     dependence.add_argument(
         "--marginal",
