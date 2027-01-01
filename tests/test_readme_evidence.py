@@ -50,6 +50,29 @@ EVIDENCE: tuple[tuple[str, tuple[str, ...]], ...] = (
         "worst_case_scenario.py",
         ("1.8501e-11",),
     ),
+    (
+        # Confirmed byte-identical on 3.10, 3.11, 3.12 and 3.13 before quoting.
+        "one_tailed_copula.py",
+        (
+            "0.0251",
+            "400,000",
+            "-16.9%",
+            "-16.5%",
+            "-3.1%",
+            "-28.9%",
+            "-18.9% to -15.1%",
+            "-18.7% to -15.0%",
+            "-4.3% to -0.7%",
+            "-30.8% to -27.6%",
+            "16.5 to 21.3",
+            "+21.5%",
+            "+17.4% to +25.4%",
+            "ranks Clayton first on 3 of 3",
+            "by at least 367",
+            "ranks the Gaussian first on 3 of 3",
+            "by at least 259",
+        ),
+    ),
 )
 
 
@@ -100,6 +123,9 @@ ROWS = (
     "Historical simulation at the same point",
     "A fitted normal at the same point",
     'What "three sigma" names over fifty factors',
+    "A book that crashes together, fitted with a Clayton copula",
+    "The same book under the t copula",
+    "A book with no tail dependence, fitted with a Clayton copula",
 )
 
 
@@ -188,3 +214,41 @@ def test_the_suite_size_on_the_front_page_is_not_wildly_stale() -> None:
         assert 0.75 * actual <= figure <= 1.25 * actual, (
             f"the README says {figure} tests somewhere and there are {actual}"
         )
+
+
+#: How the copula example names each family, and how the README's table does.
+COPULA_LABELS = {
+    "gaussian": "Gaussian",
+    "student_t": "Student t",
+    "clayton": "Clayton",
+    "gumbel": "Gumbel",
+}
+
+
+def test_the_copula_table_is_the_one_the_example_prints(outputs: dict[str, str]) -> None:
+    """Each family's row, mean and range together, as one string.
+
+    Checking the figures one at a time cannot see two rows swapped: every
+    number would still be on the page, beside the wrong family. So the row is
+    rebuilt from the example's own output and looked for whole.
+    """
+    output = outputs["one_tailed_copula.py"]
+    table = output.split("family     against the truth   range")[1].split("\n\n")[0]
+    rows = [line.split() for line in table.strip().splitlines()]
+    assert [row[0] for row in rows] == list(COPULA_LABELS), table
+    text = README.read_text()
+    for name, mean, low, _to, high in rows:
+        row = f"| {COPULA_LABELS[name]} | {mean} | {low} to {high} |"
+        assert row in text, f"the README's copula table does not have: {row}"
+
+
+def test_every_copula_figure_the_example_pins_is_on_the_page() -> None:
+    """The other direction: a figure the example defends has to be quoted.
+
+    A pin in the example with no sentence behind it defends nothing a reader
+    sees, and usually means the page was edited and the example was not.
+    """
+    text = README.read_text()
+    figures = dict(EVIDENCE)["one_tailed_copula.py"]
+    for figure in figures:
+        assert figure in " ".join(text.split()), figure
