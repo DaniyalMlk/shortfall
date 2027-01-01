@@ -325,6 +325,20 @@ class FittedCopula:
         return len(self.names)
 
     @property
+    def parameters(self) -> int:
+        """Free dependence parameters: a correlation per pair, plus one.
+
+        A Gaussian copula has ``d(d-1)/2``, a t copula one more for its degrees
+        of freedom whether fitted or fixed, and an Archimedean family one for the
+        whole panel. The correlation matrix an Archimedean fit carries feeds the
+        Gaussian comparison and is not part of the copula, so it is not counted.
+        """
+        if self.parameter is not None:
+            return 1
+        pairs = self.assets * (self.assets - 1) // 2
+        return pairs + (0 if self.degrees_of_freedom is None else 1)
+
+    @property
     def likelihood_ratio(self) -> float:
         """``2 * (fitted - gaussian)``, against the Gaussian copula.
 
@@ -1271,6 +1285,87 @@ def joint_exceedance_rate(
     return hits / len(uniforms)
 
 
+@dataclass(frozen=True)
+class CopulaComparison:
+    """Several families fitted to the same ranks, best likelihood first."""
+
+    #: One fit per family that could be fitted, ordered by copula
+    #: log-likelihood, highest first.
+    fits: tuple[FittedCopula, ...]
+    #: Families that were asked for and could not be fitted to this panel, with
+    #: the reason: an Archimedean family on a panel with no positive
+    #: dependence, or with so much that it cannot be simulated.
+    refused: tuple[tuple[Family, str], ...]
+
+    @property
+    def best(self) -> FittedCopula:
+        return self.fits[0]
+
+    @property
+    def margin(self) -> float:
+        """Log-likelihood of the best fit above the runner-up; infinite if alone."""
+        if len(self.fits) < 2:
+            return math.inf
+        return self.fits[0].log_likelihood - self.fits[1].log_likelihood
+
+    def of(self, family: Family) -> FittedCopula:
+        """The fit for one family, or a refusal naming why it is not here."""
+        for fitted in self.fits:
+            if fitted.family is family:
+                return fitted
+        for refused, reason in self.refused:
+            if refused is family:
+                raise NotIdentified(f"{family.value} was not fitted: {reason}")
+        raise KeyError(f"{family.value} was not among the families compared")
+
+
+def compare_copulas(
+    panel: Panel, families: Sequence[Family] = tuple(Family)
+) -> CopulaComparison:
+    """Fit each family to the panel's ranks and rank them by copula likelihood.
+
+    This is how to choose between them, and the premium is not. A one-tail
+    family has tail dependence at every parameter, so fitting Clayton to a book
+    with no crash tail still reports a large expected-shortfall premium over the
+    Gaussian copula; the likelihood is what tells the two cases apart, and
+    ``examples/one_tailed_copula.py`` measures by how much.
+
+    Every family is fitted to the same pseudo-observations, so the
+    log-likelihoods are comparable. They are not penalised for their parameter
+    counts (:attr:`FittedCopula.parameters`), because the correlations and the
+    Archimedean parameter come from rank inversions rather than from the
+    likelihood, and an information criterion built on maximum-likelihood
+    theory does not describe them. The counts are reported so a caller who
+    wants a penalty can apply one; on a five-asset panel the Gaussian copula
+    carries ten and Clayton one.
+
+    An Archimedean family the panel cannot identify is left out and named in
+    :attr:`CopulaComparison.refused` rather than failing the whole comparison;
+    if nothing could be fitted, the refusal of the last family is raised.
+    """
+    if not families:
+        raise ValueError("no families to compare")
+    if len(set(families)) != len(families):
+        raise ValueError(
+            "each family can be compared once; got "
+            + ", ".join(family.value for family in families)
+        )
+    fits: list[FittedCopula] = []
+    refused: list[tuple[Family, str]] = []
+    last: NotIdentified | None = None
+    for family in families:
+        try:
+            fits.append(fit_copula(panel, family=family))
+        except NotIdentified as error:
+            refused.append((family, str(error)))
+            last = error
+    if not fits:
+        assert last is not None
+        raise last
+    fits.sort(key=lambda fitted: -fitted.log_likelihood)
+    return CopulaComparison(fits=tuple(fits), refused=tuple(refused))
+
+
 __all__ = [
     "ARCHIMEDEAN",
     "COPULA_BATCHES",
@@ -1284,6 +1379,7 @@ __all__ = [
     "MIN_COPULA_OBSERVATIONS",
     "MIN_COPULA_PATHS",
     "TAIL_FRACTION",
+    "CopulaComparison",
     "CopulaRisk",
     "Family",
     "FittedCopula",
@@ -1295,6 +1391,7 @@ __all__ = [
     "archimedean_parameter",
     "archimedean_tail_dependence",
     "clayton_copula_log_likelihood",
+    "compare_copulas",
     "copula_risk",
     "fit_copula",
     "gaussian_copula_log_likelihood",
