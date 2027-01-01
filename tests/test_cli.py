@@ -1107,6 +1107,76 @@ def test_copula_gaussian_family_omits_the_premium(tmp_path: Path) -> None:
     assert all(pair["coefficient"] == 0.0 for pair in payload["tail_dependence"])
 
 
+@pytest.mark.parametrize(
+    "family, crash, rally",
+    [("clayton", True, False), ("gumbel", False, True)],
+)
+def test_copula_archimedean_family_reports_the_tail_it_has(
+    tmp_path: Path, family: str, crash: bool, rally: bool
+) -> None:
+    stream = io.StringIO()
+    code = main(
+        [
+            "--json",
+            "copula",
+            str(copula_file(tmp_path / "c.csv")),
+            "--family",
+            family,
+            "--paths",
+            "2000",
+            "--seed",
+            "4",
+        ],
+        stream=stream,
+    )
+    assert code == 0
+    payload = json.loads(stream.getvalue())
+    assert payload["family"] == family
+    assert payload["degrees_of_freedom"] is None
+    assert payload["parameter"] > (1.0 if family == "gumbel" else 0.0)
+    assert math.isfinite(payload["tail_dependence_premium"])
+    pairs = payload["tail_dependence"]
+    assert len({(pair["lower_tail"], pair["upper_tail"]) for pair in pairs}) == 1
+    assert (pairs[0]["lower_tail"] > 0.0) is crash
+    assert (pairs[0]["upper_tail"] > 0.0) is rally
+    assert pairs[0]["coefficient"] == pairs[0]["lower_tail"]
+    json.dumps(payload, allow_nan=False)
+
+
+def test_copula_archimedean_text_names_both_tails_and_the_comparison(
+    tmp_path: Path,
+) -> None:
+    code, output = run(
+        "copula",
+        str(copula_file(tmp_path / "c.csv")),
+        "--family",
+        "clayton",
+        "--paths",
+        "2000",
+        "--seed",
+        "5",
+    )
+    assert code == 0
+    assert "Clayton copula with parameter" in output
+    assert "lower tail" in output and "upper tail" in output
+    assert "shares no draws with the Gaussian one" in output
+    assert "a comparison and not a test" in output
+    assert "special case" not in output
+
+
+def test_copula_elliptical_json_reports_equal_tails(tmp_path: Path) -> None:
+    stream = io.StringIO()
+    code = main(
+        ["--json", "copula", str(copula_file(tmp_path / "c.csv")), "--paths", "2000"],
+        stream=stream,
+    )
+    assert code == 0
+    payload = json.loads(stream.getvalue())
+    assert payload["parameter"] is None
+    for pair in payload["tail_dependence"]:
+        assert pair["lower_tail"] == pair["upper_tail"] == pair["coefficient"]
+
+
 def test_copula_extreme_value_marginals_are_selectable(tmp_path: Path) -> None:
     stream = io.StringIO()
     code = main(
