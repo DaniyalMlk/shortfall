@@ -186,7 +186,12 @@ MIN_COPULA_OBSERVATIONS: Final = 200
 
 
 class Family(str, Enum):
-    """Which elliptical copula to fit."""
+    """Which copula to fit.
+
+    The first two are elliptical and carry a correlation matrix, one number per
+    pair; their two tails are mirror images. The last two are Archimedean: one
+    parameter for the whole panel, and dependence in one tail only.
+    """
 
     #: No tail dependence at any correlation below one. The right choice when the
     #: data says so, and the wrong one by default.
@@ -195,6 +200,16 @@ class Family(str, Enum):
     #: assets arrive in their tails together. Symmetric between the upper and
     #: lower tail, which is a real limitation: equity crashes are not symmetric.
     STUDENT_T = "student_t"
+    #: Tail dependence in the lower tail only, ``2^(-1/theta)``, and none in the
+    #: upper. Returns are mapped through their own ranks, so the lower tail is
+    #: the one where every asset is at its worst: this is the family for a book
+    #: that falls together and rallies apart.
+    CLAYTON = "clayton"
+    #: The mirror image: ``2 - 2^(1/theta)`` in the upper tail and none in the
+    #: lower. Fitted to returns it describes assets that rally together, which
+    #: is the wrong tail for a loss figure, and that is what it is for: the
+    #: comparison that shows how much of a risk number the choice of tail carries.
+    GUMBEL = "gumbel"
 
 
 class Marginal(str, Enum):
@@ -214,8 +229,20 @@ class Marginal(str, Enum):
 TAIL_FRACTION: Final = 0.05
 
 
+#: Archimedean families, which take one parameter for the panel rather than a
+#: correlation matrix, and put their dependence in one tail.
+ARCHIMEDEAN: Final = frozenset({Family.CLAYTON, Family.GUMBEL})
+
+#: Largest average Kendall tau an Archimedean fit will invert. At 0.9 the Clayton
+#: parameter is 18 and the Gumbel 10; past it the panel is one asset under
+#: several names, and the Gumbel frailty draw, a positive stable variable of
+#: index ``1/theta``, raises ``sin`` of a uniform angle to the power ``theta``
+#: and starts losing its digits to underflow.
+MAX_ARCHIMEDEAN_TAU: Final = 0.9
+
+
 class NotIdentified(ValueError):
-    """The profile likelihood gave no interior maximum for the degrees of freedom."""
+    """The data gave the fit nothing to identify its dependence parameter from."""
 
 
 @dataclass(frozen=True)
@@ -224,16 +251,35 @@ class TailDependence:
 
     first: str
     second: str
-    #: Correlation parameter of the copula for this pair.
+    #: Correlation parameter of the copula for this pair. For an Archimedean
+    #: family it is the elliptical correlation with the same Kendall tau, the
+    #: one the Gaussian comparison runs on, and not a parameter of the copula.
     correlation: float
-    #: ``lim P(U_2 > q | U_1 > q)`` as ``q`` goes to one. Zero for a Gaussian
+    #: Lower-tail dependence, ``lim P(U_2 <= q | U_1 <= q)`` as ``q`` goes to
+    #: zero: the tail where both returns are at their worst. Zero for a Gaussian
     #: copula at any correlation below one; for a t copula,
-    #: ``2 * t_{v+1}(-sqrt((v+1)(1-rho)/(1+rho)))``.
+    #: ``2 * t_{v+1}(-sqrt((v+1)(1-rho)/(1+rho)))``, the same as its upper tail.
     coefficient: float
+    #: Upper-tail dependence where it differs from the lower, as it does for an
+    #: Archimedean family. ``None`` for an elliptical copula, whose two tails
+    #: are one number.
+    upper_coefficient: float | None = None
+
+    @property
+    def lower_tail(self) -> float:
+        """Dependence when both assets fall: the crash tail."""
+        return self.coefficient
+
+    @property
+    def upper_tail(self) -> float:
+        """Dependence when both assets rise: the rally tail."""
+        if self.upper_coefficient is None:
+            return self.coefficient
+        return self.upper_coefficient
 
     @property
     def is_asymptotically_independent(self) -> bool:
-        return self.coefficient <= 0.0
+        return self.lower_tail <= 0.0 and self.upper_tail <= 0.0
 
 
 @dataclass(frozen=True)
@@ -262,6 +308,9 @@ class FittedCopula:
     #: correlation matrix. ``True`` means the reported correlations are not
     #: exactly the ones estimated.
     projected: bool
+    #: The single dependence parameter of an Archimedean family, inverted from
+    #: the panel's average Kendall tau; ``None`` for an elliptical one.
+    parameter: float | None = None
 
     @property
     def assets(self) -> int:
@@ -269,17 +318,28 @@ class FittedCopula:
 
     @property
     def likelihood_ratio(self) -> float:
-        """``2 * (fitted - gaussian)``, against the Gaussian special case."""
+        """``2 * (fitted - gaussian)``, against the Gaussian copula.
+
+        For a t copula the Gaussian is the special case at infinite degrees of
+        freedom and this is a likelihood ratio statistic. An Archimedean family
+        does not contain the Gaussian copula, so for one this is a comparison of
+        two fits to the same ranks and has no reference distribution.
+        """
         return 2.0 * (self.log_likelihood - self.gaussian_log_likelihood)
 
     def tail_dependence(self) -> tuple[TailDependence, ...]:
         """Every pair, in the order the panel gave them."""
+        archimedean = (
+            archimedean_tail_dependence(self.family, self.parameter)
+            if self.parameter is not None
+            else None
+        )
         result = []
         for i in range(self.assets):
             for j in range(i + 1, self.assets):
                 rho = self.correlation[i][j]
-                result.append(
-                    TailDependence(
+                if archimedean is None:
+                    pair = TailDependence(
                         first=self.names[i],
                         second=self.names[j],
                         correlation=rho,
@@ -287,7 +347,15 @@ class FittedCopula:
                             rho, self.degrees_of_freedom
                         ),
                     )
-                )
+                else:
+                    pair = TailDependence(
+                        first=self.names[i],
+                        second=self.names[j],
+                        correlation=rho,
+                        coefficient=archimedean[0],
+                        upper_coefficient=archimedean[1],
+                    )
+                result.append(pair)
         return tuple(result)
 
 
@@ -488,6 +556,221 @@ def student_t_copula_log_likelihood(
     return total
 
 
+def _require_archimedean(family: Family) -> None:
+    if family not in ARCHIMEDEAN:
+        raise ValueError(
+            f"{family.value} is an elliptical family; its dependence is a "
+            f"correlation matrix, not one Archimedean parameter"
+        )
+
+
+def _check_parameter(family: Family, parameter: float) -> None:
+    _require_archimedean(family)
+    if not math.isfinite(parameter):
+        raise ValueError(f"the {family.value} parameter must be finite, got {parameter}")
+    if family is Family.CLAYTON and parameter <= 0.0:
+        raise ValueError(
+            f"the clayton parameter must be positive, got {parameter}: at zero the "
+            f"copula is independence and below it the family stops being a copula "
+            f"in more than two dimensions"
+        )
+    if family is Family.GUMBEL and parameter < 1.0:
+        raise ValueError(
+            f"the gumbel parameter must be at least 1, got {parameter}: 1 is "
+            f"independence and the family has no negative dependence"
+        )
+
+
+def archimedean_parameter(family: Family, tau: float) -> float:
+    """The parameter with Kendall's tau equal to ``tau``.
+
+    Clayton: ``tau = theta / (theta + 2)``, so ``theta = 2 tau / (1 - tau)``.
+    Gumbel: ``tau = 1 - 1 / theta``, so ``theta = 1 / (1 - tau)``. Both are exact,
+    and both hold for every pair of a multivariate Archimedean copula, which is
+    why one number can be read off the average of the pairwise taus.
+    """
+    _require_archimedean(family)
+    if not 0.0 < tau < 1.0:
+        raise ValueError(
+            f"an Archimedean family here describes positive dependence only; "
+            f"Kendall's tau must lie in (0, 1), got {tau}"
+        )
+    if family is Family.CLAYTON:
+        return 2.0 * tau / (1.0 - tau)
+    return 1.0 / (1.0 - tau)
+
+
+def archimedean_kendall_tau(family: Family, parameter: float) -> float:
+    """Kendall's tau of every pair, the inverse of :func:`archimedean_parameter`."""
+    _check_parameter(family, parameter)
+    if family is Family.CLAYTON:
+        return parameter / (parameter + 2.0)
+    return 1.0 - 1.0 / parameter
+
+
+def archimedean_tail_dependence(
+    family: Family, parameter: float
+) -> tuple[float, float]:
+    """``(lower, upper)`` tail dependence of every pair.
+
+    Clayton has ``2^(-1/theta)`` in the lower tail and nothing in the upper;
+    Gumbel has ``2 - 2^(1/theta)`` in the upper and nothing in the lower. The
+    zero is exact in both cases, as the Gaussian copula's is: it is a limit,
+    not a small number.
+    """
+    _check_parameter(family, parameter)
+    if family is Family.CLAYTON:
+        return math.exp(-math.log(2.0) / parameter), 0.0
+    return 0.0, 2.0 - math.exp(math.log(2.0) / parameter)
+
+
+def clayton_copula_log_likelihood(
+    uniforms: Sequence[Sequence[float]], parameter: float
+) -> float:
+    """Log-likelihood of a Clayton copula at observed probability transforms.
+
+    The generator is ``(1 + t)^(-1/theta)``, whose ``d``-th derivative has a
+    closed form, and the density per observation is
+
+    ``sum_{k<d} log(1 + k theta) - (theta + 1) sum log u_i
+      - (1/theta + d) log(sum u_i^-theta - d + 1)``.
+
+    The sum of powers is formed in logarithms. ``u^-theta`` at the smallest
+    pseudo-observation of a long sample and a large parameter runs past the
+    largest float, and the subtraction of ``d - 1`` that follows is exactly the
+    operation an overflow would have made meaningless.
+    """
+    _check_parameter(Family.CLAYTON, parameter)
+    total = 0.0
+    dimension = 0
+    for row in uniforms:
+        dimension = len(row)
+        powers = [-parameter * math.log(value) for value in row]
+        largest = max(powers)
+        scaled = sum(math.exp(power - largest) for power in powers)
+        scaled -= (dimension - 1) * math.exp(-largest)
+        log_sum = largest + math.log(scaled)
+        total -= (parameter + 1.0) * sum(math.log(value) for value in row)
+        total -= (1.0 / parameter + dimension) * log_sum
+    constant = sum(math.log1p(k * parameter) for k in range(dimension))
+    return total + constant * len(uniforms)
+
+
+def _gumbel_coefficients(dimension: int, alpha: float) -> list[float]:
+    """Coefficients of the Gumbel generator's ``d``-th derivative.
+
+    With ``psi(t) = exp(-t^alpha)`` and ``alpha = 1/theta``, the ``n``-th
+    derivative is ``(-1)^n psi(t) sum_k b[n][k] t^(k alpha - n)``. Differentiating
+    once more gives the recursion
+
+    ``b[n+1][k] = (n - k alpha) b[n][k] + alpha b[n][k-1]``,
+
+    starting from ``b[1][1] = alpha``. Since ``k <= n`` and ``alpha <= 1`` every
+    factor is non-negative, so every coefficient is, and the density is a sum of
+    positive terms. The expansion through Stirling numbers that the same
+    polynomial is usually written with alternates in sign, so it is a sum of
+    large terms that cancel; this is never a difference.
+    """
+    coefficients = [0.0, alpha]
+    for n in range(1, dimension):
+        following = [0.0] * (n + 2)
+        for k in range(1, n + 2):
+            kept = coefficients[k] * (n - k * alpha) if k <= n else 0.0
+            following[k] = kept + alpha * coefficients[k - 1]
+        coefficients = following
+    return coefficients
+
+
+def gumbel_copula_log_likelihood(
+    uniforms: Sequence[Sequence[float]], parameter: float
+) -> float:
+    """Log-likelihood of a Gumbel copula at observed probability transforms.
+
+    ``c(u) = psi^(d)(t) prod phi'(u_i)`` with ``phi(u) = (-log u)^theta`` and
+    ``t = sum phi(u_i)``. The signs of the two factors cancel, and in logarithms
+    each observation contributes
+
+    ``-t^alpha + log sum_k b[d][k] t^(k alpha - d) + d log theta
+      + sum ((theta - 1) log(-log u_i) - log u_i)``,
+
+    with the inner sum taken as a log-sum-exp over the positive coefficients of
+    :func:`_gumbel_coefficients`. At ``theta = 1`` it is zero for every
+    observation: the independence copula has density one.
+    """
+    _check_parameter(Family.GUMBEL, parameter)
+    alpha = 1.0 / parameter
+    total = 0.0
+    coefficients: list[float] = []
+    for row in uniforms:
+        dimension = len(row)
+        if len(coefficients) != dimension + 1:
+            coefficients = _gumbel_coefficients(dimension, alpha)
+        logs = [-math.log(value) for value in row]
+        t = sum(math.exp(parameter * math.log(value)) for value in logs)
+        log_t = math.log(t)
+        terms = [
+            math.log(coefficient) + (k * alpha - dimension) * log_t
+            for k, coefficient in enumerate(coefficients)
+            if coefficient > 0.0
+        ]
+        largest = max(terms)
+        total -= math.exp(alpha * log_t)
+        total += largest + math.log(sum(math.exp(term - largest) for term in terms))
+        total += dimension * math.log(parameter)
+        total += sum(
+            (parameter - 1.0) * math.log(value) + value for value in logs
+        )
+    return total
+
+
+def _archimedean_log_likelihood(
+    uniforms: Sequence[Sequence[float]], family: Family, parameter: float
+) -> float:
+    if family is Family.CLAYTON:
+        return clayton_copula_log_likelihood(uniforms, parameter)
+    return gumbel_copula_log_likelihood(uniforms, parameter)
+
+
+def _draw_archimedean(
+    rng: random.Random, family: Family, parameter: float, size: int
+) -> list[float]:
+    """One draw from an Archimedean copula, by its frailty.
+
+    Marshall and Olkin (1988): draw one positive variable ``V`` whose Laplace
+    transform is the generator, then ``u_i = psi(E_i / V)`` for independent unit
+    exponentials ``E_i``. The single ``V`` plays the part the chi-square plays
+    for the t copula. For Clayton it is a gamma with shape ``1/theta``; for
+    Gumbel a positive stable variable of index ``alpha = 1/theta``, drawn by
+    Kanter's representation from a uniform angle and one more exponential.
+    """
+    if family is Family.CLAYTON:
+        frailty = rng.gammavariate(1.0 / parameter, 1.0)
+        return [
+            math.exp(-math.log1p(rng.expovariate(1.0) / frailty) / parameter)
+            for _ in range(size)
+        ]
+    alpha = 1.0 / parameter
+    if alpha >= 1.0:
+        frailty = 1.0
+    else:
+        angle = math.pi * rng.random()
+        while angle == 0.0:  # pragma: no cover - probability 2^-53 per draw
+            angle = math.pi * rng.random()
+        exponential = rng.expovariate(1.0)
+        frailty = (
+            math.sin(alpha * angle)
+            / math.pow(math.sin(angle), parameter)
+            * math.pow(
+                math.sin((1.0 - alpha) * angle) / exponential,
+                (1.0 - alpha) / alpha,
+            )
+        )
+    return [
+        math.exp(-math.pow(rng.expovariate(1.0) / frailty, alpha))
+        for _ in range(size)
+    ]
+
+
 def _pseudo_observations(panel: Panel) -> list[list[float]]:
     """Ranks scaled into ``(0, 1)`` by ``rank / (T + 1)``.
 
@@ -511,7 +794,7 @@ def fit_copula(
     family: Family = Family.STUDENT_T,
     degrees_of_freedom: float | None = None,
 ) -> FittedCopula:
-    """Fit an elliptical copula to a panel's ranks.
+    """Fit a copula to a panel's ranks.
 
     Two steps, deliberately. The correlation matrix comes from the pairwise
     Kendall inversion, which holds for every member of the elliptical family and
@@ -523,6 +806,16 @@ def fit_copula(
     Pass ``degrees_of_freedom`` to fix it rather than fit it — useful for a
     stress scenario, where the point is to ask what a heavier tail would do
     rather than what the sample supports.
+
+    An Archimedean family (:data:`ARCHIMEDEAN`) has one parameter, read off the
+    average of the pairwise Kendall taus by the exact inversion in
+    :func:`archimedean_parameter`, so the dependence still comes from the ranks
+    and nothing else. One number for every pair is the cost of putting the
+    dependence in one tail; a panel whose taus differ widely is described by
+    their average. The correlation matrix is still estimated, because the
+    Gaussian comparison in :func:`copula_risk` runs on it, and the fit refuses a
+    panel whose average tau is not positive or exceeds
+    :data:`MAX_ARCHIMEDEAN_TAU`.
     """
     if panel.assets < 2:
         raise TooShort(
@@ -544,6 +837,44 @@ def fit_copula(
     correlation, projected = elliptical_correlation(kendall)
     uniforms = _pseudo_observations(panel)
     gaussian = gaussian_copula_log_likelihood(uniforms, correlation)
+
+    if family in ARCHIMEDEAN:
+        if degrees_of_freedom is not None:
+            raise ValueError(
+                f"a {family.value} copula has no degrees of freedom; its one "
+                f"parameter is read off the panel's Kendall tau"
+            )
+        pairs = [
+            kendall[i][j]
+            for i in range(panel.assets)
+            for j in range(i + 1, panel.assets)
+        ]
+        average = math.fsum(pairs) / len(pairs)
+        if average <= 0.0:
+            raise NotIdentified(
+                f"the panel's average Kendall tau is {average:.4f}; a {family.value} "
+                f"copula describes positive dependence only, so there is no "
+                f"parameter to fit. Use family=Family.GAUSSIAN or STUDENT_T"
+            )
+        if average > MAX_ARCHIMEDEAN_TAU:
+            raise NotIdentified(
+                f"the panel's average Kendall tau is {average:.4f}, above "
+                f"{MAX_ARCHIMEDEAN_TAU}; the assets move as one and the "
+                f"{family.value} parameter is past where it can be simulated"
+            )
+        parameter = archimedean_parameter(family, average)
+        return FittedCopula(
+            family=family,
+            names=tuple(panel.names),
+            correlation=correlation,
+            kendall=kendall,
+            degrees_of_freedom=None,
+            observations=panel.observations,
+            log_likelihood=_archimedean_log_likelihood(uniforms, family, parameter),
+            gaussian_log_likelihood=gaussian,
+            projected=projected,
+            parameter=parameter,
+        )
 
     if family is Family.GAUSSIAN:
         if degrees_of_freedom is not None:
@@ -722,7 +1053,13 @@ def _build_marginals(panel: Panel, marginal: Marginal) -> list[_MarginalModel]:
     return models
 
 
-def _draw_uniforms(
+def _draw_from(rng: random.Random, fitted: FittedCopula, lower: Matrix) -> list[float]:
+    if fitted.parameter is not None:
+        return _draw_archimedean(rng, fitted.family, fitted.parameter, fitted.assets)
+    return _draw_elliptical(rng, lower, fitted.degrees_of_freedom)
+
+
+def _draw_elliptical(
     rng: random.Random,
     lower: Matrix,
     degrees_of_freedom: float | None,
@@ -777,6 +1114,11 @@ def copula_risk(
     structural: the normals are shared and the chi-square mixing draw is not, and
     it cannot be — that variable is the entire difference between the two
     copulas, so there is nothing to share.
+
+    An Archimedean family shares nothing at all. Its draw is a frailty and one
+    exponential per asset, with no correlated normal anywhere in it, so the
+    Gaussian comparison is a second simulation from the same generator rather
+    than a paired one, and the premium carries the noise of both.
     """
     if len(weights) != panel.assets:
         raise Misaligned(
@@ -810,6 +1152,10 @@ def copula_risk(
         gaussian_losses.append(
             -_portfolio_return(gaussian_uniforms, models, weights)
         )
+        if fitted.parameter is not None:
+            uniforms = _draw_archimedean(rng, fitted.family, fitted.parameter, size)
+            fitted_losses.append(-_portfolio_return(uniforms, models, weights))
+            continue
         if fitted.degrees_of_freedom is None:
             fitted_losses.append(gaussian_losses[-1])
             continue
@@ -894,10 +1240,7 @@ def simulate_copula(
         )
     _, lower = _log_determinant_and_solver(fitted.correlation)
     rng = random.Random(seed)
-    return [
-        _draw_uniforms(rng, lower, fitted.degrees_of_freedom)
-        for _ in range(paths)
-    ]
+    return [_draw_from(rng, fitted, lower) for _ in range(paths)]
 
 
 def joint_exceedance_rate(
@@ -921,9 +1264,11 @@ def joint_exceedance_rate(
 
 
 __all__ = [
+    "ARCHIMEDEAN",
     "COPULA_BATCHES",
     "DEGREES_TOLERANCE",
     "GRID_POINTS",
+    "MAX_ARCHIMEDEAN_TAU",
     "MAX_COPULA_ASSETS",
     "MAX_COPULA_DEGREES",
     "MAX_COPULA_PATHS",
@@ -938,9 +1283,14 @@ __all__ = [
     "NoGaussianBaseline",
     "NotIdentified",
     "TailDependence",
+    "archimedean_kendall_tau",
+    "archimedean_parameter",
+    "archimedean_tail_dependence",
+    "clayton_copula_log_likelihood",
     "copula_risk",
     "fit_copula",
     "gaussian_copula_log_likelihood",
+    "gumbel_copula_log_likelihood",
     "joint_exceedance_rate",
     "simulate_copula",
     "student_t_copula_log_likelihood",

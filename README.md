@@ -2277,10 +2277,12 @@ the gap is closed, so a line cannot outlive the gap it describes. What the
 library refuses on purpose is documented beside the behaviour it protects and
 is not repeated here.
 
-- **The copulas are elliptical, so both tails are the same.** Gaussian and
-  Student t, with one tail-dependence coefficient serving the crash tail and
-  the rally tail alike. Assets that fall together more often than they rise together
-  need an Archimedean family, and there is none.
+- **An Archimedean copula has one parameter for every pair.** Clayton and
+  Gumbel put the dependence in one tail, and pay for it with a single number
+  read off the panel's average Kendall tau. Two assets that crash together and
+  a third that barely moves with them get one tail-dependence coefficient
+  between all three pairs. Describing the pairs separately needs a nested or
+  hierarchical Archimedean copula, and there is none.
 - **The regime chain has two states.** `fit_mixture` will fit three or more
   components, but `occupation_law`, `stationary` and `horizon_mixture` describe
   a calm and a stressed state only, and refuse a longer chain.
