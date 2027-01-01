@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All thirty-nine phases are done. The first
+`ROADMAP.md` says what is built. All forty phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -56,7 +56,7 @@ python examples/worst_case_scenario.py  # joint stress against one factor at a t
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2263 tests, run on Python 3.10 through 3.14.
+Behind them: 2351 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -180,6 +180,12 @@ result.standard_error                         # 0.0006, and read it as a floor
 
 copula_risk(panel, weights, marginal=Marginal.EXTREME_VALUE)   # fitted marginal tails
 kendall_tau(first, second)                    # O(T log T), not O(T^2)
+
+crash = fit_copula(panel, family=Family.CLAYTON)   # dependence in the lower tail only
+crash.parameter                               # one number, from the average Kendall tau
+pair = crash.tail_dependence()[0]
+pair.lower_tail, pair.upper_tail              # (2^(-1/theta), 0.0)
+copula_risk(panel, weights, family=Family.CLAYTON)
 ```
 
 ## From the command line
@@ -200,6 +206,7 @@ shortfall tail          returns.csv --confidence 0.999 --curve 12
 shortfall tail          returns.csv --threshold 0.02 --method probability_weighted_moments
 shortfall copula        returns.csv --weights 0.4,0.25,0.15,0.2 --paths 40000
 shortfall copula        returns.csv --family gaussian --marginal extreme_value
+shortfall copula        returns.csv --family clayton
 shortfall --json risk   returns.csv          # for anything downstream
 ```
 
@@ -423,6 +430,44 @@ normal draws roughly halves the spread of their difference — 2.4 percentage po
 against 4.6 over six seeds on the synthetic sample, 1.3 against 2.8 on the bundled
 one. It cannot do better, because the chi-square mixing draw is not shared and is
 the entire difference between the two copulas.
+
+### One tail, when the crash is not the rally
+
+A t copula's tail dependence is a single number serving both tails, and equity
+books are not symmetric: they fall together more often than they rise together.
+Two Archimedean families put the dependence in one tail each. Clayton has a
+lower-tail coefficient of `2^(-1/theta)` and none in the upper tail; Gumbel has
+`2 - 2^(1/theta)` in the upper tail and none in the lower. Returns enter through
+their ranks, so the lower tail is the one where every asset is at its worst, and
+Clayton is the family for a book that crashes together and rallies apart.
+Gumbel is there as the mirror image: fitted to returns it describes the wrong
+tail for a loss figure, which is what makes it the comparison that shows how
+much of a risk number the choice of tail carries.
+
+The price is a single parameter for the whole panel. It comes from the ranks,
+like the elliptical correlation does: every pair of a multivariate Archimedean
+copula has the same Kendall tau, `theta / (theta + 2)` for Clayton and
+`1 - 1/theta` for Gumbel, so the parameter is the exact inversion of the
+panel's average tau. A panel whose average tau is not positive has nothing to
+invert and is refused, as is one above 0.9, where the assets are one asset
+under several names.
+
+The density in `d` dimensions is the generator's `d`-th derivative. Clayton's
+has a closed form. Gumbel's is a polynomial in `t^(1/theta)` whose
+coefficients are usually written through Stirling numbers, which alternate in
+sign; here they come from a recursion in which every term is non-negative, so
+the density is a sum of positive numbers at any dimension. Both are checked
+against a Richardson-extrapolated mixed partial of the copula function in two
+and three dimensions, and Gumbel against its printed bivariate form to a
+relative `1e-12`. Draws use the Marshall-Olkin frailty: a gamma variable for
+Clayton, a positive stable one for Gumbel, shared across the assets as the
+chi-square is for the t, and checked against the exact joint exceedance
+`C(q, q)` at a quantile that can be sampled rather than against a limit no
+finite quantile reaches.
+
+A frailty draw has no correlated normal in it, so the Gaussian comparison in
+the result is a second simulation rather than a paired one, and the premium
+carries the noise of both.
 
 ### The dependence parameter comes from the ranks, not from a correlation
 
@@ -2291,7 +2336,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2221 tests
+pytest          # 2351 tests
 mypy --strict
 ruff check .
 ```

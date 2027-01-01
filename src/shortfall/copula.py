@@ -123,6 +123,14 @@ runs, with a spread of 0.2 percentage points and a range of -0.1% to +0.5%. The
 method does not manufacture tail dependence that is not in the data, which is
 the property that makes the 10.6% above worth anything.
 
+**Both elliptical families have two tails that are one number.** A t copula's
+tail dependence serves the crash and the rally alike. :data:`Family.CLAYTON`
+puts its dependence in the lower tail only and :data:`Family.GUMBEL` in the
+upper tail only, each with one parameter for the whole panel, read off the
+average Kendall tau by an exact inversion. The correlation matrix is still
+estimated for them, because the Gaussian comparison runs on it; their own draws
+come from a frailty and share nothing with the Gaussian ones.
+
 Sign convention, as everywhere else here: results are stated in losses, and a
 value at risk of 0.04 is a 4% loss.
 """

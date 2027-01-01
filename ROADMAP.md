@@ -1855,3 +1855,42 @@ and the factor spends ten on betas; its loss was 1.94 times, lower on one
 seed. Handing in the true factor instead of the equal-weighted average, whose
 betas carry the assets' own noise, brought that to 1.67 and no further.
 
+
+## Phase 40 — One tail, not both
+
+Retires the first line of the known-gaps list: "The copulas are elliptical, so
+both tails are the same."
+
+- [x] `Family.CLAYTON`, with lower-tail dependence `2^(-1/theta)` and none in
+      the upper tail, and `Family.GUMBEL`, its mirror image at
+      `2 - 2^(1/theta)` in the upper tail
+- [x] The parameter from the panel's average Kendall tau by the exact
+      inversion, so the dependence still comes from the ranks; an average tau
+      that is not positive, or above 0.9, refused as not identified
+- [x] The `d`-dimensional log-likelihoods: Clayton in closed form, summed in
+      logarithms so a large parameter at a small rank does not overflow, and
+      Gumbel through a recursion for the generator's derivatives whose
+      coefficients are never negative
+- [x] Both densities checked against a Richardson-extrapolated mixed partial of
+      the copula function in two and three dimensions, and Gumbel against its
+      printed bivariate form to a relative `1e-12`; Gumbel at one is the
+      independence copula to `1e-11` in twenty dimensions
+- [x] Draws by the Marshall-Olkin frailty, checked against the exact joint
+      exceedance `C(q, q)` at 5% within four binomial standard errors, and
+      against the implied Kendall tau over three seeds
+- [x] `TailDependence` reports the lower and the upper tail; an elliptical pair
+      reports one number for both, as before
+- [x] `copula_risk`, `simulate_copula` and `shortfall copula --family` take
+      both; the Gaussian and t results are unchanged
+- [x] The known-gaps line retired, and replaced by the one still true: one
+      parameter for every pair
+
+### The reference that was wrong first
+
+The first comparison of the density against a central difference of the
+copula function failed at a Clayton parameter of 5 by a relative 1.4e-4 in
+three dimensions. The density was right. A central difference is off by the
+square of its step, and where the copula curves hardest that was the size of
+the bound. Extrapolating from two steps cancelled the leading term and left at
+most 1.3e-6, so the comparison now measures the density rather than the
+stencil.
