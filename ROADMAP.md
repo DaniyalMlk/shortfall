@@ -1925,3 +1925,40 @@ tail dependence at every parameter, so fitting one asserts a crash tail and
 cannot test for it. The likelihood separates the two cases by hundreds of
 units. The measurement therefore says to choose the family by likelihood, and
 the library did not yet have a way to ask for that.
+
+## Phase 42 — Choosing the family by likelihood
+
+Phase 41 found that the expected-shortfall premium cannot choose a copula
+family and the likelihood can. This gives the library a way to ask.
+
+- [x] `compare_copulas(panel, families=...)`: each family fitted to the same
+      pseudo-observations, ordered by copula log-likelihood, with the margin
+      between the first two and each entry identical to what `fit_copula`
+      returns for that family
+- [x] An Archimedean family the panel cannot identify left out and named in
+      `refused`, with its reason; the refusal raised only when nothing could be
+      fitted; an empty or repeated list of families refused
+- [x] `FittedCopula.parameters`: a correlation per pair, one more for a t
+      copula's degrees of freedom, one for an Archimedean family, reported
+      rather than used as a penalty
+- [x] The family that drew the data ranked first over three seeds for each
+      Archimedean family, and the Gaussian ranked first on Gaussian data over
+      three seeds
+- [x] `shortfall copula --family best`: the ranking printed with parameter
+      counts and distance behind the best, the winner priced without fitting
+      it twice, and `--degrees` alongside it refused with the option to use
+      instead
+
+### Why the ranking is not penalised
+
+An information criterion subtracts a multiple of the parameter count on the
+theory that each parameter was chosen to maximise the likelihood it is scored
+on. None of these were: the correlations and the Archimedean parameter are
+rank inversions, and only the t copula's degrees of freedom come from the
+likelihood. Applying the criterion would borrow a correction derived for a
+different estimator. The counts are reported. The first draft of this note said
+a penalty could only have widened the measured margins, which is true of the
+crash-tail samples, where the winner has one parameter, and false of the
+Gaussian ones, where the winner has ten against Clayton's one. At one unit per
+parameter the Gaussian margin of at least 259 narrows by nine, and no ranking
+changes.
