@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All forty phases are done. The first
+`ROADMAP.md` says what is built. All forty-one phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -40,6 +40,9 @@ them is a number somebody typed here once:
 | Historical simulation at the same point | biased -21.1%, in the same direction every time |
 | A fitted normal at the same point | biased -59.6%, with the *smallest* spread of the three |
 | What "three sigma" names over fifty factors | 1.85e-11 of the probability, not 99.73% |
+| A book that crashes together, fitted with a Clayton copula | 99% expected shortfall -3.1% from a brute-force truth of 0.0251 |
+| The same book under the t copula | -16.5%, no better than the Gaussian copula's -16.9% |
+| A book with no tail dependence, fitted with a Clayton copula | a premium of +21.5% it did not earn, though the likelihood ranks the Gaussian first on 3 of 3 |
 
 The last three rows are one result. An estimator that varies is telling you it
 is uncertain; the normal here is precise, consistent, and wrong in the same
@@ -51,12 +54,13 @@ number rather than only the number.
 python examples/basel_equivalence.py    # the published calibration
 python examples/tail_comparison.py      # fitted against historical, past the data
 python examples/worst_case_scenario.py  # joint stress against one factor at a time
+python examples/one_tailed_copula.py    # four copula families against a known truth
 ```
 
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2351 tests, run on Python 3.10 through 3.14.
+Behind them: 2374 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -468,6 +472,41 @@ finite quantile reaches.
 A frailty draw has no correlated normal in it, so the Gaussian comparison in
 the result is a second simulation rather than a paired one, and the premium
 carries the noise of both.
+
+**Measured against a truth, and against a book it should not fit.**
+`examples/one_tailed_copula.py` draws five assets from a Clayton copula at a
+pairwise tau of 0.35 with normal marginals, where the true 99% expected
+shortfall of an equally weighted book can be computed by brute force: 0.0251
+from 400,000 draws. It fits all four families to 1,500 observations, over three
+samples and three simulation seeds each:
+
+| family | against the truth | range |
+| --- | --- | --- |
+| Gaussian | -16.9% | -18.9% to -15.1% |
+| Student t | -16.5% | -18.7% to -15.0% |
+| Clayton | -3.1% | -4.3% to -0.7% |
+| Gumbel | -28.9% | -30.8% to -27.6% |
+
+The t copula is the surprise. It fits 16.5 to 21.3 degrees of freedom and buys
+back almost nothing of what the Gaussian misses, because its one
+tail-dependence number has to serve a lower tail that is heavy and an upper tail
+that is empty, and the likelihood settles between them. Clayton's residual
+shortfall is what empirical marginals cost: no simulated draw for one asset can
+pass that asset's worst observation. Gumbel, with the dependence in the gains,
+is worse than having none.
+
+The other half of the measurement cuts against the feature, and it is the half
+that matters more. Fitted to 1,500 observations from a *Gaussian* copula at the
+same tau, Clayton still reports expected shortfall +21.5% above the Gaussian
+figure, from +17.4% to +25.4%: as much as it reports on the data it is right
+about. That is structural. A Clayton copula has tail dependence at every
+parameter above zero, so fitting one asserts a crash tail rather than testing
+for it. The premium cannot say which family is right. The likelihood can. On
+the crash-tail samples it ranks Clayton first on 3 of 3, by at least 367
+log-likelihood units over the best of the other three families. On the
+Gaussian ones it ranks the Gaussian first on 3 of 3 against the two
+Archimedean families, by at least 259. Choose the family by the likelihood,
+never by the size of the premium.
 
 ### The dependence parameter comes from the ranks, not from a correlation
 
@@ -2336,7 +2375,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2351 tests
+pytest          # 2374 tests
 mypy --strict
 ruff check .
 ```

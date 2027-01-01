@@ -1894,3 +1894,34 @@ square of its step, and where the copula curves hardest that was the size of
 the bound. Extrapolating from two steps cancelled the leading term and left at
 most 1.3e-6, so the comparison now measures the density rather than the
 stencil.
+
+## Phase 41 — The family, measured against a truth
+
+What phase 40's families do to a loss figure, on data where the answer is
+known, and on data where the new feature should have nothing to say.
+
+- [x] `examples/one_tailed_copula.py`: five assets from a Clayton copula at a
+      pairwise tau of 0.35, the true 99% expected shortfall by brute force from
+      400,000 draws, and all four families fitted to 1,500 observations over
+      three samples and three simulation seeds each
+- [x] The data drawn by a transcription of the Marshall-Olkin construction
+      written in the example, not by the library's sampler, so the figures are
+      not the sampler grading itself
+- [x] The control: a Gaussian copula at the same tau, the premium Clayton
+      reports on it, and which family the copula likelihood ranks first, with
+      the smallest winning margin in each case
+- [x] The example exits non-zero if a figure moves; its output confirmed
+      byte-identical on 3.10, 3.11, 3.12 and 3.13 before any figure was quoted
+- [x] Three rows in the front page's evidence table, and the family table under
+      the copula section rebuilt from the example's output and looked for row by
+      row, so two swapped rows fail where a figure-by-figure check would pass
+
+### The result that cuts against the feature
+
+Fitted to Gaussian data, Clayton reports a premium of +21.5%, larger than the
+gap between its own figure and the Gaussian one on the data it is right about.
+A Clayton copula has
+tail dependence at every parameter, so fitting one asserts a crash tail and
+cannot test for it. The likelihood separates the two cases by hundreds of
+units. The measurement therefore says to choose the family by likelihood, and
+the library did not yet have a way to ask for that.
