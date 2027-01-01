@@ -41,7 +41,7 @@ from .contributions import (
     risk_parity,
     volatility_contributions,
 )
-from .copula import Family, Marginal, copula_risk
+from .copula import CopulaComparison, Family, Marginal, compare_copulas, copula_risk
 from .covariance import ShrinkageTarget, blend, ledoit_wolf, sample_covariance
 from .drawdown import calmar, maximum_drawdown, sortino, ulcer_index
 from .entropy import (
@@ -1308,6 +1308,40 @@ def command_tail(arguments: argparse.Namespace, stream: TextIO) -> dict[str, Any
     return payload
 
 
+#: The ``--family`` value that fits every family and keeps the best likelihood.
+BEST_FAMILY = "best"
+
+
+def _print_comparison(comparison: CopulaComparison, stream: TextIO) -> None:
+    best = comparison.best.log_likelihood
+    table(
+        [
+            ["family", "parameters", "log-likelihood", "behind the best"],
+            *[
+                [
+                    _COPULA_LABELS[entry.family],
+                    f"{entry.parameters}",
+                    f"{entry.log_likelihood:.1f}",
+                    "" if entry is comparison.best else f"{best - entry.log_likelihood:.1f}",
+                ]
+                for entry in comparison.fits
+            ],
+        ],
+        stream,
+    )
+    for refused, reason in comparison.refused:
+        print(f"{_COPULA_LABELS[refused]} not fitted: {reason}", file=stream)
+    print(
+        f"\nChosen by copula likelihood: {_COPULA_LABELS[comparison.best.family]}. "
+        f"The likelihoods are not penalised for their parameter counts, which come "
+        f"from rank inversions rather than from the likelihood; the counts are shown "
+        f"so a penalty can be applied by eye. The premium below cannot make this "
+        f"choice: a one-tail family reports one whether or not the data has a crash "
+        f"tail.\n",
+        file=stream,
+    )
+
+
 _COPULA_LABELS: dict[Family, str] = {
     Family.GAUSSIAN: "Gaussian",
     Family.STUDENT_T: "Student-t",
@@ -1320,13 +1354,29 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
     parsed = read_table(arguments.returns)
     panel = parsed.panel
     weights = parse_weights(arguments.weights, panel)
+    comparison: CopulaComparison | None = None
+    degrees_of_freedom = arguments.degrees
+    if arguments.family == BEST_FAMILY:
+        if arguments.degrees is not None:
+            raise ValueError(
+                "--degrees fixes the t copula's degrees of freedom, and --family best "
+                "fits every family to choose between them; pass --family student_t "
+                "to fix them"
+            )
+        comparison = compare_copulas(panel)
+        family = comparison.best.family
+        # The winner is fitted already; hand its degrees of freedom on rather
+        # than running the profile search a second time.
+        degrees_of_freedom = comparison.best.degrees_of_freedom
+    else:
+        family = Family(arguments.family)
     result = copula_risk(
         panel,
         weights,
         confidence=arguments.confidence,
-        family=Family(arguments.family),
+        family=family,
         marginal=Marginal(arguments.marginal),
-        degrees_of_freedom=arguments.degrees,
+        degrees_of_freedom=degrees_of_freedom,
         paths=arguments.paths,
         seed=arguments.seed,
     )
@@ -1362,8 +1412,26 @@ def command_copula(arguments: argparse.Namespace, stream: TextIO) -> dict[str, A
     }
     if fitted.family is not Family.GAUSSIAN:
         payload["tail_dependence_premium"] = result.tail_dependence_premium
+    if comparison is not None:
+        payload["comparison"] = [
+            {
+                "family": entry.family.value,
+                "log_likelihood": entry.log_likelihood,
+                "parameters": entry.parameters,
+                "degrees_of_freedom": entry.degrees_of_freedom,
+                "parameter": entry.parameter,
+            }
+            for entry in comparison.fits
+        ]
+        payload["comparison_margin"] = comparison.margin
+        payload["comparison_refused"] = [
+            {"family": refused.value, "reason": reason}
+            for refused, reason in comparison.refused
+        ]
     if arguments.json:
         return payload
+    if comparison is not None:
+        _print_comparison(comparison, stream)
     label = _COPULA_LABELS[fitted.family]
     if fitted.degrees_of_freedom is not None:
         degrees = f" at {fitted.degrees_of_freedom:.1f} degrees of freedom"
@@ -3029,9 +3097,10 @@ def build_parser() -> argparse.ArgumentParser:
     dependence.add_argument("--confidence", type=float, default=0.99)
     dependence.add_argument(
         "--family",
-        choices=[family.value for family in Family],
+        choices=[*(family.value for family in Family), BEST_FAMILY],
         default=Family.STUDENT_T.value,
-        help="which copula to fit. The Student-t has one extra parameter, the "
+        help="which copula to fit, or best to fit all four and keep the highest "
+        "copula likelihood. The Student-t has one extra parameter, the "
         "degrees of freedom, and it is what carries joint tail arrival; the "
         "Gaussian is the special case it is compared against. Clayton puts its "
         "dependence in the lower tail only, where every asset falls at once, and "
