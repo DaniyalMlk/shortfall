@@ -1164,6 +1164,76 @@ def test_copula_archimedean_text_names_both_tails_and_the_comparison(
     assert "special case" not in output
 
 
+def test_copula_best_family_ranks_them_and_prices_the_winner(tmp_path: Path) -> None:
+    stream = io.StringIO()
+    code = main(
+        [
+            "--json",
+            "copula",
+            str(copula_file(tmp_path / "c.csv")),
+            "--family",
+            "best",
+            "--paths",
+            "2000",
+            "--seed",
+            "6",
+        ],
+        stream=stream,
+    )
+    assert code == 0
+    payload = json.loads(stream.getvalue())
+    ranking = payload["comparison"]
+    assert {entry["family"] for entry in ranking} == {
+        "gaussian",
+        "student_t",
+        "clayton",
+        "gumbel",
+    }
+    scores = [entry["log_likelihood"] for entry in ranking]
+    assert scores == sorted(scores, reverse=True)
+    assert payload["family"] == ranking[0]["family"]
+    assert payload["comparison_margin"] == pytest.approx(scores[0] - scores[1])
+    assert payload["comparison_refused"] == []
+    parameters = {entry["family"]: entry["parameters"] for entry in ranking}
+    assert parameters == {"gaussian": 6, "student_t": 7, "clayton": 1, "gumbel": 1}
+    json.dumps(payload, allow_nan=False)
+
+
+def test_copula_best_family_text_shows_the_ranking(tmp_path: Path) -> None:
+    code, output = run(
+        "copula",
+        str(copula_file(tmp_path / "c.csv")),
+        "--family",
+        "best",
+        "--paths",
+        "2000",
+        "--seed",
+        "7",
+    )
+    assert code == 0
+    assert "behind the best" in output
+    assert "Chosen by copula likelihood:" in output
+    assert output.index("behind the best") < output.index("expected shortfall")
+
+
+def test_copula_best_family_refuses_fixed_degrees(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "copula",
+            str(copula_file(tmp_path / "c.csv")),
+            "--family",
+            "best",
+            "--degrees",
+            "5",
+        ],
+        stream=io.StringIO(),
+    )
+    assert code == 2
+    assert "--family best fits every family" in capsys.readouterr().err
+
+
 def test_copula_elliptical_json_reports_equal_tails(tmp_path: Path) -> None:
     stream = io.StringIO()
     code = main(

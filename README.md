@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All forty-one phases are done. The first
+`ROADMAP.md` says what is built. All forty-two phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -60,7 +60,7 @@ python examples/one_tailed_copula.py    # four copula families against a known t
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2374 tests, run on Python 3.10 through 3.14.
+Behind them: 2397 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -168,7 +168,9 @@ mean_excess_curve([-r for r in returns])   # where the threshold should come fro
 ```
 
 ```python
-from shortfall import Family, Marginal, copula_risk, fit_copula, kendall_tau
+from shortfall import (
+    Family, Marginal, compare_copulas, copula_risk, fit_copula, kendall_tau,
+)
 
 fitted = fit_copula(panel)                    # Student-t by default
 fitted.degrees_of_freedom                     # 4.2 on a sample drawn at 4
@@ -190,6 +192,10 @@ crash.parameter                               # one number, from the average Ken
 pair = crash.tail_dependence()[0]
 pair.lower_tail, pair.upper_tail              # (2^(-1/theta), 0.0)
 copula_risk(panel, weights, family=Family.CLAYTON)
+
+ranking = compare_copulas(panel)              # every family, best likelihood first
+ranking.best.family, ranking.margin           # and how far ahead it is
+[fitted.parameters for fitted in ranking.fits]  # counts, if a penalty is wanted
 ```
 
 ## From the command line
@@ -211,6 +217,7 @@ shortfall tail          returns.csv --threshold 0.02 --method probability_weight
 shortfall copula        returns.csv --weights 0.4,0.25,0.15,0.2 --paths 40000
 shortfall copula        returns.csv --family gaussian --marginal extreme_value
 shortfall copula        returns.csv --family clayton
+shortfall copula        returns.csv --family best      # chosen by likelihood
 shortfall --json risk   returns.csv          # for anything downstream
 ```
 
@@ -507,6 +514,19 @@ log-likelihood units over the best of the other three families. On the
 Gaussian ones it ranks the Gaussian first on 3 of 3 against the two
 Archimedean families, by at least 259. Choose the family by the likelihood,
 never by the size of the premium.
+
+`compare_copulas` does that: it fits each family to the same ranks and orders
+them by copula log-likelihood, and `shortfall copula --family best` prints the
+ranking and prices the winner. An Archimedean family the panel cannot identify
+is left out and named rather than failing the comparison. The likelihoods are
+not penalised for their parameter counts, because the correlations and the
+Archimedean parameter come from rank inversions rather than from the
+likelihood, and an information criterion built on maximum-likelihood theory
+does not describe them. The counts are reported instead. On five assets the
+Gaussian copula has ten, the t eleven and Clayton one, so the usual charge of
+one log-likelihood unit per parameter would move the margins measured above by
+nine or ten units: wider on the crash-tail samples, narrower on the Gaussian
+ones, and the ranking on neither.
 
 ### The dependence parameter comes from the ranks, not from a correlation
 
@@ -2375,7 +2395,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2374 tests
+pytest          # 2397 tests
 mypy --strict
 ruff check .
 ```
