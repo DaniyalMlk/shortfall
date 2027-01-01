@@ -9,7 +9,7 @@ when it is working from too little data. This library is built around those
 three, and the numerics are checked against closed forms and published results
 rather than against themselves.
 
-`ROADMAP.md` says what is built. All forty phases are done. The first
+`ROADMAP.md` says what is built. All forty-one phases are done. The first
 seven are the foundation: return series and covariance estimation with its
 diagnostics, parametric and historical value at risk and expected shortfall,
 Euler risk contributions and risk parity, factor models and risk attribution,
@@ -60,7 +60,7 @@ python examples/one_tailed_copula.py    # four copula families against a known t
 Each exits non-zero if a figure moves. [A worked example](#a-worked-example)
 below goes through the first of them in full.
 
-Behind them: 2351 tests, run on Python 3.10 through 3.14.
+Behind them: 2374 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -2375,7 +2375,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2351 tests
+pytest          # 2374 tests
 mypy --strict
 ruff check .
 ```
